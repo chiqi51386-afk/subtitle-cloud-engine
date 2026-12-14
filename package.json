@@ -1,0 +1,11 @@
+{
+  "name": "subtitle-cloud-engine",
+  "version": "7.0.0",
+  "type": "module",
+  "bin": {
+    "sub-cloud": "./bin/sub-cloud.mjs"
+  },
+  "dependencies": {
+    "@napi-rs/canvas": "1.1.1"
+  }
+}
