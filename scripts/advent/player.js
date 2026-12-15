@@ -52,7 +52,36 @@ function parseAdj(adj,lang){
  const dy=a.dy!==undefined&&a.dy!==null&&a.dy!==''&&Number.isFinite(Number(a.dy))?Number(a.dy):(a.pos_y!==undefined&&a.pos_y!==null&&a.pos_y!==''&&Number.isFinite(Number(a.pos_y))?(Number(a.pos_y)-0.533)*100:0)
  const scale=a.scale!==undefined&&a.scale!==null&&a.scale!==''&&Number.isFinite(Number(a.scale))&&Number(a.scale)>0?Math.max(0.3,Math.min(2.0,Number(a.scale))):1
  const text=typeof a.text==='string'&&a.text.trim()?a.text.trim():''
- return {fontSpec,font:fontSpec.family,bold:boldOpt!==null?boldOpt:true,italic:italicOpt!==null?italicOpt:false,tc,hc,sc,sw,strokeOn,bc,bo,br,boxOn,lh,ls,wrapScale,dx,dy,scale,text}
+ const hasCustomFont=Boolean(a.font&&String(a.font).trim())
+ return {fontSpec,font:fontSpec.family,hasCustomFont,bold:boldOpt!==null?boldOpt:true,italic:italicOpt!==null?italicOpt:false,tc,hc,sc,sw,strokeOn,bc,bo,br,boxOn,lh,ls,wrapScale,dx,dy,scale,text}
+}
+const TEN_FONT_MAP={
+ vi:{Lora:'Lora',Dance:'Dancing Script',Lob:'Lobster',Anton:'Anton',Koulen:'Anton',Moul:'Montserrat',Han:'Lora',Bat:'BeVietnamPro-Bold',Be:'BeVietnamPro-Bold'},
+ km:{Lora:'Battambang-Bold',Dance:'Taprom',Lob:'Angkor',Anton:'Koulen',Koulen:'Koulen',Moul:'Moul',Han:'Suwannaphum',Bat:'Battambang-Bold',Be:'Kantumruy Pro'}
+}
+const TEN_STYLE_CODES=[
+ ['Lora','Dance'],
+ ['Han'],
+ ['Dance'],
+ ['Moul','Han'],
+ ['Anton','Be'],
+ ['Moul','Bat'],
+ ['Be','Anton','Lob'],
+ ['Moul','Han'],
+ ['Be'],
+ ['Koulen','Bat']
+]
+function resolveTenStyleFontSpecs(idx,lang){
+ const map=TEN_FONT_MAP[lang==='km'?'km':'vi']||TEN_FONT_MAP.vi
+ const codes=TEN_STYLE_CODES[idx]||['Be']
+ const out=[],seen=new Set()
+ for(const code of codes){
+  const fam=map[code]||fontName(lang)
+  if(seen.has(fam))continue
+  seen.add(fam)
+  out.push(resolveFontSpec(fam,lang))
+ }
+ return out
 }
 function adventSplitWords(str,isKm){
  const clean=String(str||'').trim()
@@ -1214,8 +1243,14 @@ function tSetFont(sz,f,s=''){
  const isKm=language==='km'||/[\u1780-\u17FF]/.test(String(s||''))
  const effLs=isKm?0:(tv.ls||0)*TS
  if('letterSpacing' in c)c.letterSpacing=effLs?effLs+'px':'0px'
- const wt=(tv.italic?'italic ':'')+(tv.bold===false?'400 ':'700 ')
- c.font=wt+sz+'px "'+currentFont+'"'+(f==='serif'?', serif':', sans-serif')
+ let fam=currentFont
+ if(!tv.hasCustomFont&&f&&f!=='serif'){
+  const map=TEN_FONT_MAP[language==='km'?'km':'vi']||TEN_FONT_MAP.vi
+  if(map[f])fam=map[f]
+ }
+ const singleWeight=!tv.hasCustomFont&&(fam==='Anton'||fam==='Lobster'||fam==='Moul'||fam==='Koulen'||fam==='Taprom'||fam==='Angkor')
+ const wt=(tv.italic?'italic ':'')+(tv.bold===false||singleWeight?'400 ':'700 ')
+ c.font=wt+sz+'px "'+fam+'"'+(f==='serif'?', serif':', sans-serif')
 }
 function measure(v,sz,f){
  const s=String(v??'')
@@ -2384,14 +2419,19 @@ function prepare(style,lang,adj={}){
    cached(fKey,()=>nSpec.isDefault?loadFont(lang):loadFontSpec(nSpec))
   ])
  }
- const defFam=fontName(lang),spec=resolveFontSpec(adj?.font,lang)
+ const defFam=fontName(lang),hasCustomFont=Boolean(adj?.font&&String(adj.font).trim()),spec=resolveFontSpec(adj?.font,lang)
  const engineKey=key==='B'?'ring':key==='C'?'ten':'carol'
  const tasks=[
   cached(lang,()=>loadFont(lang)),
   cached(engineKey,key==='B'?Ring.prepare:key==='C'?Ten.prepare:Carol.prepare)
  ]
- if(adj?.font&&spec.family!==defFam){
+ if(hasCustomFont&&spec.family!==defFam){
   tasks.push(cached('font:'+spec.family,()=>loadFontSpec(spec)))
+ }else if(key==='C'&&!hasCustomFont){
+  const tenSpecs=resolveTenStyleFontSpecs(Number(id.slice(1))-1,lang)
+  for(const ts of tenSpecs){
+   if(!ts.isDefault&&ts.family!==defFam)tasks.push(cached('font:'+ts.family,()=>loadFontSpec(ts)))
+  }
  }
  return Promise.all(tasks)
 }
@@ -2440,7 +2480,12 @@ function draw(canvas,style,t,lang,adj={},input){
  let id=style.selection,key=id[0],i=Number(id.slice(1))-1
  let job=style.png?id:isNoel?'noel':key==='B'?'ring':key==='C'?'ten':'carol'
  let defFam=fontName(lang),needCustom=!style.png&&!nSpec.isDefault&&activeFam!==defFam,customKey='font:'+activeFam
- const fontReady=isNoel?(nSpec.isDefault?ready.has(lang):ready.has(customKey)):(ready.has(lang)&&(!needCustom||ready.has(customKey)))
+ let tenFontsOk=true
+ if(key==='C'&&!ov.hasCustomFont&&!style.png){
+  const tenSpecs=resolveTenStyleFontSpecs(i,lang)
+  tenFontsOk=tenSpecs.every(ts=>ts.isDefault||ts.family===defFam?ready.has(lang):ready.has('font:'+ts.family))
+ }
+ const fontReady=isNoel?(nSpec.isDefault?ready.has(lang):ready.has(customKey)):(ready.has(lang)&&(!needCustom||ready.has(customKey))&&tenFontsOk)
  if(!ready.has(job)||(!style.png&&!fontReady)){
   let ctx=canvas.getContext('2d')
   ctx.save();ctx.setTransform(1,0,0,1,0,0);ctx.clearRect(0,0,canvas.width,canvas.height);ctx.restore()
