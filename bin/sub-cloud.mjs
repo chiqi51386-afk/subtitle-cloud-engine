@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 /**
- * 字幕云引擎 (`subtitle-cloud-engine` v8.0.0) — Unified Pure Thin Client CLI
+ * 字幕云引擎 (`subtitle-cloud-engine` v8.0.1) — Unified Pure Thin Client CLI
  *
  * Subcommands:
  *   init     Bootstrap runtime, sync live production skills + USAGE_GUIDE.md, warm render daemon

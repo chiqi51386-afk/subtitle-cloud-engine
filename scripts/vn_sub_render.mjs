@@ -1938,33 +1938,63 @@ function createFrameRendererContext({
 
 function pickRoiSampleTimestamps({ item, useAdvent, segments, adventInput, overlayCues, outputDuration }) {
   const ts = new Set();
+  const MAX_ROI_SAMPLES = 16;
   const clampT = (t) => Math.max(0.01, Math.min(Math.max(0.02, outputDuration - 0.02), Math.round(t * 1000) / 1000));
+  const wordCountOf = (entry) => (
+    Array.isArray(entry?.words) && entry.words.length > 0
+      ? entry.words.length
+      : String(entry?.text || '').trim().split(/\s+/).filter(Boolean).length
+  );
 
   if (!useAdvent && item.kind !== 'overlay') {
     if (!segments.length) return [clampT(0.12)];
     let longestIdx = 0;
     let longestScore = -1;
+    let maxWordIdx = 0;
+    let maxWordCount = -1;
     for (let i = 0; i < segments.length; i++) {
       const seg = segments[i];
       const sc = String(seg.text || '').length + (Array.isArray(seg.lines) ? seg.lines.length * 40 : 0);
       if (sc > longestScore) { longestScore = sc; longestIdx = i; }
+      const wc = wordCountOf(seg);
+      if (wc > maxWordCount) { maxWordCount = wc; maxWordIdx = i; }
     }
-    const pickedIndices = [...new Set([0, longestIdx, Math.floor(segments.length / 2), segments.length - 1])];
+    const pickedIndices = [...new Set([longestIdx, maxWordIdx, 0, segments.length - 1, Math.floor(segments.length / 2)])];
     for (const idx of pickedIndices) {
       const seg = segments[idx];
       if (!seg) continue;
       const s = Number(seg.start) || 0;
       const e = Number(seg.end) || (s + 1);
       ts.add(clampT(Math.min(e - 0.01, s + 0.12))); // entrance bounce peak
-      ts.add(clampT((s + e) * 0.5));
-      if (ts.size >= 8) break;
+      ts.add(clampT((s + e) * 0.5)); // midpoint
+      ts.add(clampT(Math.max(s + 0.05, e - 0.06))); // end-of-segment full reveal (all 3+ lines, 1.34x final words, cards, cursors)
+      if (ts.size >= MAX_ROI_SAMPLES) break;
+    }
+    for (const idx of pickedIndices) {
+      if (ts.size >= MAX_ROI_SAMPLES) break;
+      const seg = segments[idx];
+      if (!seg || !Array.isArray(seg.words) || seg.words.length === 0) continue;
+      const s = Number(seg.start) || 0;
+      const e = Number(seg.end) || (s + 1);
+      const lastWordStart = Number(seg.words[seg.words.length - 1].start) || s;
+      ts.add(clampT(Math.max(s + 0.01, Math.min(e - 0.02, lastWordStart + 0.09)))); // last-word bounce peak on Line 3
     }
   } else if (!useAdvent && item.kind === 'overlay') {
     ts.add(clampT(0.12));
     if (overlayCues?.length) {
-      ts.add(clampT((Number(overlayCues[0].start) || 0) + 0.12));
-      const midCue = overlayCues[Math.floor(overlayCues.length / 2)];
-      if (midCue) ts.add(clampT(((Number(midCue.start) || 0) + (Number(midCue.end) || 1)) * 0.5));
+      const pickedOvs = [
+        overlayCues[0],
+        overlayCues[Math.floor(overlayCues.length / 2)],
+        overlayCues[overlayCues.length - 1],
+      ];
+      for (const oc of pickedOvs) {
+        if (!oc) continue;
+        const s = Number(oc.start) || 0;
+        const e = Number(oc.end) || (s + 1);
+        ts.add(clampT(s + 0.12));
+        ts.add(clampT((s + e) * 0.5));
+        ts.add(clampT(Math.max(s + 0.05, e - 0.06)));
+      }
     }
     for (let i = 1; i <= 7 && ts.size < 8; i++) {
       ts.add(clampT((outputDuration * i) / 8));
@@ -1974,16 +2004,39 @@ function pickRoiSampleTimestamps({ item, useAdvent, segments, adventInput, overl
     if (cues) {
       let longestIdx = 0;
       let longestLen = -1;
+      let maxWordIdx = 0;
+      let maxWordCount = -1;
       for (let i = 0; i < cues.length; i++) {
         const len = String(cues[i].text || '').length;
         if (len > longestLen) { longestLen = len; longestIdx = i; }
+        const wc = wordCountOf(cues[i]);
+        if (wc > maxWordCount) { maxWordCount = wc; maxWordIdx = i; }
       }
-      for (const idx of new Set([0, longestIdx, Math.floor(cues.length / 2), cues.length - 1])) {
+      const pickedCueIndices = [...new Set([
+        0,
+        longestIdx,
+        maxWordIdx,
+        Math.min(5, cues.length - 1),
+        cues.length - 1,
+        Math.floor(cues.length / 2),
+      ])];
+      for (const idx of pickedCueIndices) {
+        if (ts.size >= MAX_ROI_SAMPLES) break;
         const c = cues[idx];
         if (!c) continue;
-        ts.add(clampT((Number(c.start) || 0) + 0.12));
-        ts.add(clampT(((Number(c.start) || 0) + (Number(c.end) || 1)) * 0.5));
-        if (ts.size >= 8) break;
+        const cs = Number(c.start) || 0;
+        const ce = Number(c.end) || (cs + 1);
+        ts.add(clampT(Math.max(cs + 0.05, ce - 0.06))); // full multi-word / brush / lower-line reveal
+        if (ts.size >= MAX_ROI_SAMPLES) break;
+        ts.add(clampT((cs + ce) * 0.5));
+      }
+      for (const idx of pickedCueIndices) {
+        if (ts.size >= MAX_ROI_SAMPLES) break;
+        const c = cues[idx];
+        if (!c) continue;
+        const cs = Number(c.start) || 0;
+        const ce = Number(c.end) || (cs + 1);
+        ts.add(clampT(Math.min(ce - 0.01, cs + 0.12)));
       }
     } else {
       for (let i = 0; i < 8; i++) {
@@ -1991,7 +2044,80 @@ function pickRoiSampleTimestamps({ item, useAdvent, segments, adventInput, overl
       }
     }
   }
-  return [...ts].slice(0, 8);
+  return [...ts].slice(0, MAX_ROI_SAMPLES);
+}
+
+function estimateSubtitleBlockVerticalSpan({ vStyle, segments, H, designH }) {
+  if (!vStyle) return { estimatedFullBlockHeight: 0, disableRoiForLargeBlock: false };
+  const scaleY = H / Math.max(1, designH);
+  const rawFontSize = Math.max(12, Number(vStyle.fontsize ?? vStyle.font_size) || 72);
+
+  const parseScaleList = (val) => {
+    if (Array.isArray(val)) return val.map((v) => Number(v)).filter((v) => Number.isFinite(v) && v > 0.2);
+    if (typeof val === 'string' && val.trim()) {
+      return val.split(',').map((v) => parseFloat(v.trim())).filter((v) => Number.isFinite(v) && v > 0.2);
+    }
+    return [];
+  };
+  const phScales = [
+    ...parseScaleList(vStyle.ph_line_scales),
+    ...parseScaleList(vStyle.line_scales),
+  ];
+  const maxPhScale = phScales.length > 0 ? Math.min(2.6, Math.max(1.0, ...phScales)) : 1.0;
+  const popMaxScale = Math.max(
+    1.0,
+    Number(
+      vStyle.word_pop_random_pulse_max_scale
+      ?? vStyle.word_pop_random_max_scale
+      ?? (vStyle.anim_in_type === 'kinetic_glow_stack' ? (vStyle.kinetic_scale_max ?? 1.34) : 1.0)
+    ) || 1.0
+  );
+  const effectiveMaxScale = Math.max(maxPhScale, Math.min(2.6, popMaxScale));
+
+  const isMixed = Boolean(vStyle.mixed_layout && vStyle.mixed_layout !== 'none');
+  const isFullpageTw = Boolean(vStyle.fullpage_typewriter);
+  const isScrolling = Boolean(vStyle.scrolling_mode);
+  const isStackAnim = vStyle.anim_in_type === 'kinetic_glow_stack' || vStyle.anim_in_type === 'three_word_focus_stack';
+  const hasMultiPh = phScales.length >= 2 || (typeof vStyle.ph_line_colors === 'string' && vStyle.ph_line_colors.split(',').filter((x) => x.trim()).length >= 2);
+  const hasMultiLineInput = Array.isArray(segments) && segments.some((seg) => {
+    if (Array.isArray(seg?.lines) && seg.lines.length >= 2) return true;
+    const wc = Array.isArray(seg?.words)
+      ? seg.words.length
+      : String(seg?.text || '').trim().split(/\s+/).filter(Boolean).length;
+    return wc >= 4 || String(seg?.text || '').includes('\n');
+  });
+  const isMultiLineEnabled = isMixed || isStackAnim || hasMultiPh || hasMultiLineInput || (Number(vStyle.wrap_lines) || 1) >= 2;
+  const estLines = isMultiLineEnabled
+    ? Math.max(Number(vStyle.wrap_lines) || 1, 3)
+    : Math.max(1, Number(vStyle.wrap_lines) || 1);
+  const blockLines = (isFullpageTw || isScrolling)
+    ? Math.max(estLines, Number(vStyle.scrolling_visible_lines) || 4, isFullpageTw ? Math.max(8, Number(vStyle.fullpage_typewriter_max_lines) || 10) : 0)
+    : estLines;
+
+  const lineSpacing = Number.isFinite(Number(vStyle.line_spacing)) ? Math.max(0, Number(vStyle.line_spacing)) : Math.round(rawFontSize * 0.25);
+  const strokeW = (vStyle.use_stroke !== false) ? Math.max(0, Number(vStyle.stroke_width ?? vStyle.border_width) || 0) : 0;
+  const boxPadY = (vStyle.use_box || vStyle.box_wipe_enabled || vStyle.anim_in_type === 'box_wipe')
+    ? Math.max(
+        0,
+        Number(vStyle.box_padding_top ?? vStyle.box_padding_y ?? vStyle.box_padding ?? 12),
+        Number(vStyle.box_padding_bottom ?? vStyle.box_padding_y ?? vStyle.box_padding ?? 12)
+      )
+    : 0;
+  const shadowPad = vStyle.shadow ? Math.max(0, Number(vStyle.shadow_blur) || 0) : 0;
+
+  const estimatedFullBlockHeightDesign = (
+    blockLines * rawFontSize * 1.28 * effectiveMaxScale
+    + Math.max(0, blockLines - 1) * lineSpacing
+    + strokeW * 2
+    + boxPadY * 2
+    + shadowPad
+  );
+  const estimatedFullBlockHeight = Math.ceil(estimatedFullBlockHeightDesign * scaleY);
+  const disableRoiForLargeBlock = Boolean(
+    (isFullpageTw || isScrolling || isMixed)
+    && (estimatedFullBlockHeight > H * 0.65 || (isFullpageTw && blockLines >= 8))
+  );
+  return { estimatedFullBlockHeight, disableRoiForLargeBlock, isSpecialMultiLayout: isFullpageTw || isScrolling || isMixed };
 }
 
 function computeUniversalRoiBand({
@@ -2029,6 +2155,12 @@ function computeUniversalRoiBand({
       return false;
     });
     if (hasFullHeightLayer) return fullResult;
+  }
+
+  let analyticSpan = { estimatedFullBlockHeight: 0, disableRoiForLargeBlock: false, isSpecialMultiLayout: false };
+  if (!useAdvent && item.kind !== 'overlay') {
+    analyticSpan = estimateSubtitleBlockVerticalSpan({ vStyle, segments, H, designH });
+    if (analyticSpan.disableRoiForLargeBlock) return fullResult;
   }
 
   const t0 = performance.now();
@@ -2074,9 +2206,20 @@ function computeUniversalRoiBand({
 
   const sampledMs = Math.round((performance.now() - t0) * 10) / 10;
   if (maxY < minY) return { bandY: 0, bandH: H, sampledMs };
+  if (analyticSpan.isSpecialMultiLayout && (maxY - minY + 1) > H * 0.65) {
+    return { bandY: 0, bandH: H, sampledMs };
+  }
 
-  let bandY = Math.max(0, minY - 96);
-  const bandBottom = Math.min(H, maxY + 1 + 96);
+  const safetyMargin = Math.round(168 * (H > 1920 ? H / 1920 : 1));
+  let rawBandY = minY - safetyMargin;
+  let rawBandBottom = maxY + 1 + safetyMargin;
+  if (!useAdvent && item.kind !== 'overlay' && analyticSpan.estimatedFullBlockHeight > 0) {
+    rawBandY = Math.min(rawBandY, maxY - analyticSpan.estimatedFullBlockHeight - safetyMargin);
+    rawBandBottom = Math.max(rawBandBottom, minY + analyticSpan.estimatedFullBlockHeight + safetyMargin);
+  }
+
+  let bandY = Math.max(0, rawBandY);
+  const bandBottom = Math.min(H, rawBandBottom);
   if (bandY % 2 !== 0) bandY = Math.max(0, bandY - 1);
   let bandH = bandBottom - bandY;
   if (bandH % 2 !== 0) bandH = Math.min(H - bandY, bandH + 1);
