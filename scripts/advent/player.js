@@ -283,7 +283,7 @@ const code=(i,j)=>'DRFP'[i]+String(j+1).padStart(2,'0')
 const cap=t=>min(1,max(0,t)),smooth=t=>cap(t)**3*(10-15*cap(t)+6*cap(t)**2),out=t=>1-(1-cap(t))**4,mod=(v,m)=>(v%m+m)%m
 const rand=i=>mod(sin(i*458.142+6.7)*49572.173,1),mix=(a,b,t)=>a+(b-a)*t
 const white='#fffaf0',gold='#ffda82',ink='#170d18',cherry='#b3132c'
-let c,clock,theta,km,face,rows,beat,cycle,cur,phase,stage,sprites=[],active,roll,sec,raw,prev,idx,ov={lh:1,ls:0,wrapScale:1,bold:true,italic:false,tc:null,hc:null,sc:null,sw:null,strokeOn:null,bc:null,bo:null,br:null,boxOn:null}
+let c,clock,theta,km,face,rows,beat,cycle,cur,phase,stage,sprites=[],active,roll,sec,raw,prev,idx,rt=false,ov={lh:1,ls:0,wrapScale:1,bold:true,italic:false,tc:null,hc:null,sc:null,sw:null,strokeOn:null,bc:null,bo:null,br:null,boxOn:null}
 const CS=720/1080
 const cTc=d=>ov.tc||d,cHc=d=>ov.hc||d,cAct=d=>ov.hc||ov.tc||d,cRad=d=>ov.br!=null?ov.br*CS:d,cFill=d=>ov.bc||d
 const cBoxOp=fn=>{if(ov.boxOn===false)return;if(ov.bo!=null)layer(0,0,ov.bo/100,fn);else fn()}
@@ -442,94 +442,119 @@ function paper(w,h,col='#fff4dc'){
  })
 }
 function cueLead(i){
- if(!custom)return .22
- const cur=rows[i],nxt=rows[i+1]?.start??cycle+rows[0].start
+ if(!custom&&!rt)return .22
+ const cur=rows[i]
+ if(!cur)return .12
+ const nxt=rows[i+1]?.start??(rt?cur.end+.24:cycle+rows[0].start)
  const cueDur=max(.2,nxt-cur.start)
  const prevEnd=i>0?rows[i-1].end:cur.start-.22
  const gap=max(0,cur.start-prevEnd)
  return min(.22,cueDur*.14,max(.035,gap+.04))
 }
 function phrase(n){
- let a=rows[idx],str=a.text,leadIn=cueLead(idx),nextIdx=idx+1<rows.length?idx+1:0,leadOut=cueLead(nextIdx)
- let nextStart=rows[idx+1]?.start??cycle+rows[0].start,cueDur=max(.2,nextStart-a.start)
+ let a=rows[idx],str=a.text,leadIn=cueLead(idx),hasNext=idx+1<rows.length,nextIdx=hasNext?idx+1:0
+ let rawNextStart=hasNext?rows[idx+1].start:(rt?a.end+.24:cycle+rows[0].start)
+ let isSilenceGap=rt&&(!hasNext||(rawNextStart-a.end)>.40)
+ let nextStart=isSilenceGap?(a.end+.24):rawNextStart
+ let leadOut=isSilenceGap?0:cueLead(nextIdx),cueDur=max(.2,nextStart-a.start)
  let age=sec-a.start+leadIn,ex=nextStart-sec-leadOut
- let fadeInDur=custom?min(.135,max(.035,cueDur*.12)):.135
- let fadeOutDur=custom?min(.22,max(.035,cueDur*.14)):.22
- let gapNext=custom?((idx===rows.length-1&&rows._contNext)?0:max(0,nextStart-a.end)):1,gapPrev=custom&&idx>0?max(0,a.start-rows[idx-1].end):1
- let ev=custom&&gapNext<.08?(.48+.52*smooth(ex/fadeOutDur)):smooth(ex/fadeOutDur)
- let enAlpha=custom&&gapPrev<.08?(.48+.52*smooth(age/fadeInDur)):smooth((age+(custom?.04:0))/fadeInDur)
+ let fadeInDur=(custom||rt)?min(.135,max(.035,cueDur*.12)):.135
+ let fadeOutDur=isSilenceGap?.22:((custom||rt)?min(.22,max(.035,cueDur*.14)):.22)
+ let gapNext=(custom||rt)?((idx===rows.length-1&&rows._contNext)?0:max(0,rawNextStart-a.end)):1,gapPrev=(custom||rt)&&idx>0?max(0,a.start-rows[idx-1].end):1
+ let ev=(custom||rt)&&!isSilenceGap&&gapNext<.08?(.48+.52*smooth(ex/fadeOutDur)):smooth(ex/fadeOutDur)
+ let enAlpha=(custom||rt)&&gapPrev<.08?(.48+.52*smooth(age/fadeInDur)):smooth((age+((custom||rt)?.04:0))/fadeInDur)
  let en=out(age/.41),rise=age<=0?0:sin(PI*cap(age/.42)),sign=idx%2?1:-1
  const b=(km?81:67)*(.6+.4*(ov.lh||1))
  if(n===8){
-  let old=rows[mod(idx-1,4)],w=293,mh=max(fit(str,74,524,{maxLines:2}).totalH||74,fit(old.text,74,524,{maxLines:2}).totalH||74),h=max(b+14,mh/2+16),t=cap(age/.46)
-  if(ov.boxOn!==false){
-   for(let s of [-1,1]){line([[s*223,-217],[s*223,0]],'#f1c673',2.5);spark(s*223,-192,11)}
-   cBoxOp(()=>box(-w-10,-h-9,w*2+20,2*h+22,cRad(22),cFill('#281714'),gold,3))
-  }
-  function half(st,side,sc=1){
-   layer(0,0,1,()=>{clip(-w-3,side<0?-h-2:0,2*w+6,h+2)
-    if(ov.boxOn!==false)cBoxOp(()=>box(-w,-h,2*w,h*2,cRad(14),cFill(gradient(0,-h,0,h,'#e9bc7c','#ffebbe','#fff8e7','#f9e1b8'))))
-    textplate(st,0,cTc('#901831'),524,74,0,{maxLines:2,maxH:h*2-18})
-    if(ov.boxOn!==false&&sc<1)rect(-w,-h,2*w,2*h,'rgba(62,19,0,'+(.6*(1-sc))+')')
-   },0,1,sc)
-  }
-  half(str,-1);half(t<.5?old.text:str,1)
-  if(t<.5)half(old.text,-1,cos(t*PI));else if(t<1){half(old.text,1);half(str,1,-cos(t*PI))}
-  if(ov.boxOn!==false){
-   line([[-w,0],[w,0]],'#43150663',1.9)
-   for(let s of [-1,1]){box(w*s-9,-18,18,36,5,ov.hc||ribbonGold(31));dot(223*s,-h+12,6,'#82460e')}
-  }
-  art(8,0,-h-9,153,.031*sin(theta*4))
+  let old=rt?(idx>0?rows[idx-1]:a):rows[mod(idx-1,4)],w=293,mh=max(fit(str,74,524,{maxLines:2}).totalH||74,fit(old.text,74,524,{maxLines:2}).totalH||74),h=max(b+14,mh/2+16),t=cap(age/.46)
+  layer(0,0,rt?ev*enAlpha:1,()=>{
+   if(ov.boxOn!==false){
+    for(let s of [-1,1]){line([[s*223,-217],[s*223,0]],'#f1c673',2.5);spark(s*223,-192,11)}
+    cBoxOp(()=>box(-w-10,-h-9,w*2+20,2*h+22,cRad(22),cFill('#281714'),gold,3))
+   }
+   function half(st,side,sc=1){
+    layer(0,0,1,()=>{clip(-w-3,side<0?-h-2:0,2*w+6,h+2)
+     if(ov.boxOn!==false)cBoxOp(()=>box(-w,-h,2*w,h*2,cRad(14),cFill(gradient(0,-h,0,h,'#e9bc7c','#ffebbe','#fff8e7','#f9e1b8'))))
+     textplate(st,0,cTc('#901831'),524,74,0,{maxLines:2,maxH:h*2-18})
+     if(ov.boxOn!==false&&sc<1)rect(-w,-h,2*w,2*h,'rgba(62,19,0,'+(.6*(1-sc))+')')
+    },0,1,sc)
+   }
+   half(str,-1);half(t<.5?old.text:str,1)
+   if(t<.5)half(old.text,-1,cos(t*PI));else if(t<1){half(old.text,1);half(str,1,-cos(t*PI))}
+   if(ov.boxOn!==false){
+    line([[-w,0],[w,0]],'#43150663',1.9)
+    for(let s of [-1,1]){box(w*s-9,-18,18,36,5,ov.hc||ribbonGold(31));dot(223*s,-h+12,6,'#82460e')}
+   }
+   art(8,0,-h-9,153,.031*sin(theta*4))
+  })
   return
  }
  if(n===1||n===6||n===7){
-  let k=idx<2?0:2,u=rows[k],v=rows[k+1],e=(rows[k+2]?.start??cycle+rows[0].start)-sec-cueLead(k+2<rows.length?k+2:0)
-  let q=smooth(e/(custom?min(.32,max(.06,(v.end-u.start)*.14)):.32)),f=sec-u.start+cueLead(k)
+  let k=rt?(idx-(idx%2)):(idx<2?0:2),u=rows[k],v=rows[k+1]
+  let internalGap=rt&&v&&(v.start-u.end>.40)
+  let activeList=internalGap?(idx===k?[u]:[v]):(v?[u,v]:[u])
+  let solo=activeList.length===1,firstCue=activeList[0],lastCue=activeList[activeList.length-1]
+  let hasPairNext=internalGap?(idx===k?false:(k+2<rows.length)):(k+2<rows.length)
+  let rawPairNext=internalGap?(idx===k?(u.end+.24):(k+2<rows.length?rows[k+2].start:v.end+.24)):(k+2<rows.length?rows[k+2].start:(rt?lastCue.end+.24:cycle+rows[0].start))
+  let pairGap=rt&&(!hasPairNext||(rawPairNext-lastCue.end)>.40)
+  let pairNext=pairGap?(lastCue.end+.24):rawPairNext
+  let pairLeadOut=pairGap?0:(hasPairNext?cueLead(k+2):cueLead(0))
+  let e=pairNext-sec-pairLeadOut
+  let q=smooth(e/(pairGap?.22:((custom||rt)?min(.32,max(.06,(lastCue.end-firstCue.start)*.14)):.32)))
+  let firstIdx=(internalGap&&idx===k+1)?k+1:k
+  let prevPairGap=rt&&firstIdx>0?max(0,firstCue.start-rows[firstIdx-1].end):1
+  let enPair=(rt&&(firstIdx===0||prevPairGap>.40))?smooth((sec-firstCue.start+cueLead(firstIdx))/.16):1
+  let f=sec-firstCue.start+cueLead(firstIdx)
   const baseY=(km?75:63)*(ov.lh||1),baseGap=baseY*2
-  let m0=n===1?fit(u.text,73,552,{maxLines:3}):n===6?fit(u.text,77,494,{maxLines:3}):fit(u.text,75,554,{maxH:175})
-  let m1=n===1?fit(v.text,99,552,{maxLines:3}):n===6?fit(v.text,77,494,{maxLines:3}):fit(v.text,85,554,{maxH:175})
-  const multi=m0.lines.length>1||m1.lines.length>1
+  let m0=n===1?fit(activeList[0].text,73,552,{maxLines:3}):n===6?fit(activeList[0].text,77,494,{maxLines:3}):fit(activeList[0].text,75,554,{maxH:175})
+  let m1=solo?m0:(n===1?fit(activeList[1].text,99,552,{maxLines:3}):n===6?fit(activeList[1].text,77,494,{maxLines:3}):fit(activeList[1].text,85,554,{maxH:175}))
+  const multi=m0.lines.length>1||(!solo&&m1.lines.length>1)
   let h0=(km?73:61)*(.6+.4*(ov.lh||1)),h1=h0,extra=0
   if(n===6&&multi){
-   h0=max(h0,(m0.totalH||m0.h)/2+16);h1=max(h1,(m1.totalH||m1.h)/2+16)
-   extra=max(0,h0+h1+18-baseGap)
-  }else if(multi){
+   h0=max(h0,(m0.totalH||m0.h)/2+16);h1=solo?h0:max(h1,(m1.totalH||m1.h)/2+16)
+   extra=solo?0:max(0,h0+h1+18-baseGap)
+  }else if(multi&&!solo){
    extra=max(0,(m0.totalH+m1.totalH)*.58+(n===7?38:26*(ov.lh||1))-baseGap)
   }
-  const ys=[-baseY-extra*.45,baseY+extra*.55]
-  layer(0,-54*(1-q),q,()=>{
-   for(let [j,a] of [u,v].entries()){
-    let tt=sec-a.start+cueLead(k+j),p=out(tt/.48),y=ys[j]
+  const ys=solo?[0]:[-baseY-extra*.45,baseY+extra*.55]
+  layer(0,-54*(1-q),q*enPair,()=>{
+   for(let [j,item] of activeList.entries()){
+    let cueI=(internalGap&&idx===k+1)?k+1:(k+j)
+    let tt=sec-item.start+cueLead(cueI),p=out(tt/.48),y=ys[j]
+    let isAccent=solo?(idx%2===1):j>0
+    let itemPrevGap=(rt&&cueI>0)?max(0,item.start-rows[cueI-1].end):1
+    let itemFade=(rt&&j===0&&itemPrevGap<.08)?(.48+.52*smooth(tt/.28)):smooth(tt/.28)
     if(n===1){
-     layer(0,y+34*(1-p),smooth(tt/.28),()=>{
-      let m=fit(a.text,j?99:73,552,{maxLines:3})
+     layer(0,y+34*(1-p),itemFade,()=>{
+      let m=fit(item.text,isAccent?99:73,552,{maxLines:3})
       optBox(0,0,m.w,m.totalH||m.h)
-      shadow(17,8);label(m.text,0,m.b,j?(ov.hc||ov.tc||ribbonGold(m.h)):cTc(white),6);shadow()
+      shadow(17,8);label(m.text,0,m.b,isAccent?(ov.hc||ov.tc||ribbonGold(m.h)):cTc(white),6);shadow()
       let s=cap(tt/1.14),ch=max(158,(m.totalH||m.h)+40)
       layer(0,0,.83,()=>{clip(-m.w/2-8,-ch/2,m.w+16,ch);let x=mix(-m.w*.76,m.w*.76,s)
        label(m.text,0,m.b,gradient(x-72,-40,x+72,40,'#fffde000','#ffffff','#fffde000'),-1)})
      })
     }else if(n===6){
      layer(0,y,smooth(tt/.18),()=>{
-      let m=fit(a.text,77,494,{maxLines:3}),w=m.w/2+37,h=j?h1:h0,s=j?1:-1
+      let m=fit(item.text,77,494,{maxLines:3}),w=m.w/2+37,h=j?h1:h0,s=j?1:-1
       layer(0,0,1,()=>{clip(s===1?-w:w-2*w*p,-h-4,2*w*p+1,2*h+8)
-       if(ov.boxOn!==false)cBoxOp(()=>box(-w,-h,w*2,h*2,cRad(8),cFill(j?'#fff6de':'#a80b28'),gold,2))
-       label(m.text,s*61*(1-p),m.b,j?cAct('#9a071e'):cTc(white))
+       if(ov.boxOn!==false)cBoxOp(()=>box(-w,-h,w*2,h*2,cRad(8),cFill(isAccent?'#fff6de':'#a80b28'),gold,2))
+       label(m.text,s*61*(1-p),m.b,isAccent?cAct('#9a071e'):cTc(white))
       })
       spark(s*(2*p-1)*w,0,21*(1-p),1)
      },-.048)
     }else{
-     overline(a,y,j?85:75,554,j?cAct('#ffdf80'):cTc(white))
+     overline(item,y,isAccent?85:75,554,isAccent?cAct('#ffdf80'):cTc(white))
     }
    }
    if(n===1){
-    let r=out((sec-v.start+.06)/1.1),w=248,arcY=multi?ys[1]+m1.totalH/2+44*(ov.lh||1):155*(ov.lh||1),topY=multi?ys[0]-m0.totalH/2-36*(ov.lh||1):-139*(ov.lh||1)
+    let arcSrc=solo?activeList[0]:activeList[1],arcM=solo?m0:m1
+    let r=out((sec-arcSrc.start+.06)/1.1),w=248,arcY=(solo||multi)?ys[solo?0:1]+arcM.totalH/2+44*(ov.lh||1):155*(ov.lh||1),topY=(solo||multi)?ys[0]-m0.totalH/2-36*(ov.lh||1):-139*(ov.lh||1)
     let pts=Array.from({length:91},(_,i)=>[-w+i*w/45,arcY-20*sin(i/90*PI)-i*.155])
-    for(let k=1;k<91*r&&k<91;k++)line([pts[k-1],pts[k]],gold,1+5*sin(PI*k/90))
+    for(let ki=1;ki<91*r&&ki<91;ki++)line([pts[ki-1],pts[ki]],gold,1+5*sin(PI*ki/90))
     spark(...pts[floor(r*90)],18,r?1-.85*r**10:0,theta*2)
     stripeAt(0,topY,135,out(f/.98))
    }
-   if(n===7){let v7=out(f/.57),midY=extra>0?(ys[0]+m0.totalH/2+ys[1]-m1.totalH/2)/2:0,artY=extra>0?ys[0]-m0.totalH/2-110:-172;stripeAt(0,midY,206,.5+.45*sin(theta*2));art(12,0,artY+(1-v7)*23,111,.012*sin(theta*3));glow(0,artY-38,44+8*sin(theta*14),'#ff902e77')}
+   if(n===7){let v7=out(f/.57),midY=solo?(ys[0]+m0.totalH/2+24):(extra>0?(ys[0]+m0.totalH/2+ys[1]-m1.totalH/2)/2:0),artY=(solo||extra>0)?ys[0]-m0.totalH/2-110:-172;stripeAt(0,midY,206,.5+.45*sin(theta*2));art(12,0,artY+(1-v7)*23,111,.012*sin(theta*3));glow(0,artY-38,44+8*sin(theta*14),'#ff902e77')}
   })
   return
  }
@@ -577,13 +602,16 @@ function phrase(n){
    const wms=lines.map(v=>fit(String(v.word||'').trimEnd(),lines.length<=2?113:93,530,{maxLines:2}))
    const stepY=max(99*(ov.lh||1),max(...wms.map(wm=>wm.totalH||wm.h))+16)
    lines.forEach((v,j)=>{
-    let now=sec-v.start+leadIn,into=out(now/.33),leaving=smooth((sec-(lines[j+1]?.start??cycle)+.146)/.213)
+    let now=sec-v.start+leadIn,into=out(now/.33)
+    let isLast=j===lines.length-1
+    let leaveAt=isLast?Infinity:max(lines[j+1].start+.04,v.start+.24)
+    let leaving=isLast?0:smooth((sec-leaveAt)/.213)
     let y=(j-(lines.length-1)/2)*stepY,wTxt=String(v.word||'').trimEnd()
     layer((1-into)*119*(j%2?-1:1),y,j===0?1:cap((now+.04)/.19),()=>{
      let wm=wms[j]
      optBox(0,0,wm.w,wm.totalH||wm.h)
      shadow(14,7);textplate(wTxt,0,leaving>.5?cTc(white):cAct(j%2?'#ffda4a':'#acffe5'),530,lines.length<=2?113:93,10,{maxLines:2});shadow()
-     if(leaving<.3){let w=wm.w*.5;for(let s of [-1,1])spark(s*(w+29),-9,14,into,theta*2)}
+     if(isLast||leaving<.3){let w=wm.w*.5;for(let s of [-1,1])spark(s*(w+29),-9,14,into,theta*2)}
     },(1-into)*sign*.117,.77+.23*into-.205*leaving+.093*sin(PI*into))
    })
   }
@@ -614,39 +642,66 @@ function phrase(n){
 }
 function marquee(n){
  const y=0
+ const envAlpha=rt&&rows.length?smooth((sec-(rows[0].start-.35))/.35)*smooth(((rows[rows.length-1].end+.45)-sec)/.45):1
+ if(envAlpha<.002)return
  if(n===17){
   let h=(km?74:61)*(.6+.4*(ov.lh||1))
-  layer(0,y,1,()=>{
+  layer(0,y,envAlpha,()=>{
    jewelPlate(316,h,false,5);clip(-308,-h,616,h*2)
    const flat=s=>{const t=String(s??'').trim();if(!t)return ' ';return t.includes('\n')?t.replace(/\r?\n+/g,(km||/[\u1780-\u17FF]/.test(t))?'':' '):t}
-   let metrics=rows.map(q=>fit(flat(q.text),60,3600,{singleLine:true,ignoreSafeClamp:true})),w=metrics.reduce((v,m)=>v+m.w+104,0)
-   let x=107-mod(sec/cycle,1)*w
-   for(let j=-1;j<=1;j++){let l=x+j*w
-    rows.forEach((a,k)=>{let m=fit(flat(a.text),60,3600,{singleLine:true,ignoreSafeClamp:true});label(m.text,l+m.w/2,m.b,k%2?cAct(gold):cTc(white));spark(l-51,0,17,1,theta*2);l+=m.w+104})
+   let metrics=rows.map(q=>fit(flat(q.text),60,3600,{singleLine:true,ignoreSafeClamp:true}))
+   if(rt){
+    let offs=[],acc=0
+    for(let k=0;k<rows.length;k++){offs.push(acc+metrics[k].w/2);acc+=metrics[k].w+104}
+    let ci=0
+    for(let k=0;k<rows.length;k++){if(sec>=rows[k].start)ci=k;else break}
+    const cStart=rows[ci].start,cEnd=ci+1<rows.length?max(cStart+.2,rows[ci+1].start):max(cStart+.3,rows[ci].end)
+    const u=cap((sec-cStart)/(cEnd-cStart)),targetOff=ci+1<rows.length?mix(offs[ci],offs[ci+1],u):offs[ci]+metrics[ci].w*.35*u
+    let l=-targetOff
+    rows.forEach((a,k)=>{let m=metrics[k];if(l+m.w>-360&&l-60<360){label(m.text,l+m.w/2,m.b,k%2?cAct(gold):cTc(white));spark(l-51,0,17,1,theta*2)}l+=m.w+104})
+   }else{
+    let w=metrics.reduce((v,m)=>v+m.w+104,0),x=107-mod(sec/cycle,1)*w
+    for(let j=-1;j<=1;j++){let l=x+j*w
+     rows.forEach((a,k)=>{let m=metrics[k];label(m.text,l+m.w/2,m.b,k%2?cAct(gold):cTc(white));spark(l-51,0,17,1,theta*2);l+=m.w+104})
+    }
    }
-  });art(8,0,-h,141,.055*sin(theta*3));return
+  });layer(0,0,envAlpha,()=>art(8,0,-h,141,.055*sin(theta*3)));return
  }
  let step=(km?155:132)*(ov.lh||1)
  if(n===12||n===14||n===16)step=(km?148:124)*(ov.lh||1)
  if(n===19){
-  step=(km?146:131)*(ov.lh||1);paper(277,step*1.693)
-  if(ov.boxOn!==false)for(let s of [-1,1]){
-   let y=s*step*1.69;box(-294,y-14,588,28,12,gradient(0,y-14,0,y+14,'#81370d','#ffe4a0','#b36116','#4e1906'))
-   for(let k of [-1,1])dot(k*293,y,18,'#b37a39')
-  }
+  step=(km?146:131)*(ov.lh||1)
+  layer(0,0,envAlpha,()=>{
+   paper(277,step*1.693)
+   if(ov.boxOn!==false)for(let s of [-1,1]){
+    let y=s*step*1.69;box(-294,y-14,588,28,12,gradient(0,y-14,0,y+14,'#81370d','#ffe4a0','#b36116','#4e1906'))
+    for(let k of [-1,1])dot(k*293,y,18,'#b37a39')
+   }
+  })
  }
  if(n===14){
   let y=-(mod(roll,1)-.5)*step
-  line([[-247,-244],[-247,244]],gradient(0,-244,0,244,'#ffd47100',gold,white,gold,'#ffd47100'),2)
-  for(let i=-14;i<15;i++){let b=y+i*step/6;if(abs(b)<238)dot(-247,b,4.7,white)}
+  layer(0,0,envAlpha,()=>{
+   line([[-247,-244],[-247,244]],gradient(0,-244,0,244,'#ffd47100',gold,white,gold,'#ffd47100'),2)
+   for(let i=-14;i<15;i++){let b=y+i*step/6;if(abs(b)<238)dot(-247,b,4.7,white)}
+  })
  }
- let index=n===16?4*mod((sec-rows[0].start)/cycle,1):roll
+ let index=(n===16&&!rt)?4*mod((sec-rows[0].start)/cycle,1):roll
  if(n===19)index=roll
  let list=[]
- for(let i=-2;i<=6;i++){
-  let d=i-index
-  if(abs(d)>2.1)continue
-  list.push({d,a:rows[mod(i,4)],i})
+ if(rt){
+  const lo=max(0,floor(index)-3),hi=min(rows.length-1,Math.ceil(index)+3)
+  for(let i=lo;i<=hi;i++){
+   let d=i-index
+   if(abs(d)>2.1)continue
+   list.push({d,a:rows[i],i})
+  }
+ }else{
+  for(let i=-2;i<=6;i++){
+   let d=i-index
+   if(abs(d)>2.1)continue
+   list.push({d,a:rows[mod(i,4)],i})
+  }
  }
  list.sort((a,b)=>abs(b.d)-abs(a.d))
  for(let {d,a,i} of list){
@@ -655,13 +710,13 @@ function marquee(n){
   let left=i%2?-1:1
   let x=n===13?left*(35+33*b):n===18?left*b*98:0
   let y=d*step
-  let sc=.836+.164*f,sy=sc,alpha=v*(.556+.444*f)
-  if(n===11){sc=sy=.91+.079*f;alpha=v*(.757+.243*f);y*=.969}
-  if(n===12){alpha=v*(.357+.643*f);sc=sy=.76+.24*f}
-  if(n===14){sc=sy=1;alpha=v*(.61+.39*f)}
+  let sc=.836+.164*f,sy=sc,alpha=envAlpha*v*(.556+.444*f)
+  if(n===11){sc=sy=.91+.079*f;alpha=envAlpha*v*(.757+.243*f);y*=.969}
+  if(n===12){alpha=envAlpha*v*(.357+.643*f);sc=sy=.76+.24*f}
+  if(n===14){sc=sy=1;alpha=envAlpha*v*(.61+.39*f)}
   if(n===15){y=sin(d*.873)*step*1.237;sc=.79+.21*f;sy=sc*max(.141,cos(d*.934))}
-  if(n===16){alpha=v*(.68+.32*f);sc=sy=.939+.061*f}
-  if(n===19){alpha=smooth((1.646-b)/.514)*(.57+.43*f);sc=sy=1}
+  if(n===16){alpha=envAlpha*v*(.68+.32*f);sc=sy=.939+.061*f}
+  if(n===19){alpha=envAlpha*smooth((1.646-b)/.514)*(.57+.43*f);sc=sy=1}
   layer(x,y,alpha,()=>{
    let width=n===14?min(448,211+(310-min(96,abs(ov.dx||0)*7.2))/max(1,ov.scale||1)):n===13?451:n===19?479:505
    let m=fit(a.text,(n===14?63:n===16?65:71)*(km?1:.792+.208*f),width,{maxH:step*.92}),w=m.w/2+32,h=step*.469
@@ -713,8 +768,8 @@ function marquee(n){
    }
   },n===13?.023*left:n===18?left*b*.071:0,sc,sy)
  }
- if(n===12||n===16)for(let s of [-1,1])stripeAt(0,s*step*.543,267,.5+.46*sin(theta*2+s))
- if(n===19)art(8,0,-step*1.679,148,.041*cos(theta*3))
+ if(n===12||n===16)layer(0,0,envAlpha,()=>{for(let s of [-1,1])stripeAt(0,s*step*.543,267,.5+.46*sin(theta*2+s))})
+ if(n===19)layer(0,0,envAlpha,()=>art(8,0,-step*1.679,148,.041*cos(theta*3)))
 }
 
 const more=[['圣火铸字','天幕启封','圣痕重音','破晓双行','金线祈祷','荣光印章'],['光墙推进','圣阶升降','赤金领读','圣卷对开','星轨接句','十字接力'],['烈焰圣架','蓝焰穹顶','红金圣幡','玫瑰花窗','圣翼流光','晨曦山巅'],['金焰冲顶','雷光传导','圣火陨落','星屑聚架','羽光环流','破晓飞金']]
@@ -761,16 +816,20 @@ function circ(x,y,r,col,width,start=0,end=T){
  c.beginPath();c.arc(x,y,r,start,end);paint(null,col,width)
 }
 function crossWords(n){
- const j=n-20,a=rows[idx],leadIn=cueLead(idx),nextIdx=idx+1<rows.length?idx+1:0,leadOut=cueLead(nextIdx)
- const nextStart=rows[idx+1]?.start??cycle+rows[0].start,cueDur=max(.2,nextStart-a.start)
- const age=sec-a.start+leadIn,end=nextStart-leadOut-sec,t=out(age/.37)
- const fadeInDur=custom?min(.115,max(.035,cueDur*.12)):.115
- const fadeOutDur=custom?min(.176,max(.035,cueDur*.14)):.176
- const gapNext=custom?((idx===rows.length-1&&rows._contNext)?0:max(0,nextStart-a.end)):1,gapPrev=custom&&idx>0?max(0,a.start-rows[idx-1].end):1
- const exit=custom&&gapNext<.08?(.48+.52*smooth(end/fadeOutDur)):smooth(end/fadeOutDur)
- const enter=custom&&gapPrev<.08?(.48+.52*cap(age/fadeInDur)):cap((age+(custom?.04:0))/fadeInDur)
- const h=(km?83:69)*(.6+.4*(ov.lh||1))
+ const j=n-20,a=rows[idx]
  if(j>=6)return scrollX(j)
+ const leadIn=cueLead(idx),hasNext=idx+1<rows.length,nextIdx=hasNext?idx+1:0
+ const rawNextStart=hasNext?rows[idx+1].start:(rt?a.end+.24:cycle+rows[0].start)
+ const isSilenceGap=rt&&(!hasNext||(rawNextStart-a.end)>.40)
+ const nextStart=isSilenceGap?(a.end+.24):rawNextStart
+ const leadOut=isSilenceGap?0:cueLead(nextIdx),cueDur=max(.2,nextStart-a.start)
+ const age=sec-a.start+leadIn,end=nextStart-leadOut-sec,t=out(age/.37)
+ const fadeInDur=(custom||rt)?min(.115,max(.035,cueDur*.12)):.115
+ const fadeOutDur=isSilenceGap?.22:((custom||rt)?min(.176,max(.035,cueDur*.14)):.176)
+ const gapNext=(custom||rt)?((idx===rows.length-1&&rows._contNext)?0:max(0,rawNextStart-a.end)):1,gapPrev=(custom||rt)&&idx>0?max(0,a.start-rows[idx-1].end):1
+ const exit=(custom||rt)&&!isSilenceGap&&gapNext<.08?(.48+.52*smooth(end/fadeOutDur)):smooth(end/fadeOutDur)
+ const enter=(custom||rt)&&gapPrev<.08?(.48+.52*cap(age/fadeInDur)):cap((age+((custom||rt)?.04:0))/fadeInDur)
+ const h=(km?83:69)*(.6+.4*(ov.lh||1))
  layer(0,0,exit*enter,()=>{
   let m=fit(a.text,82,523),w=m.w/2+29,halfH=m.lines.length>1?max(h,(m.totalH||m.h)/2+16):h
   if(j===0){
@@ -807,15 +866,16 @@ function crossWords(n){
   }
   if(j===2){
    let ws=words(a,m).words,stem=m.w*.5,wh=m.lines.length>1?min(h,(m.step||m.h*1.18)*.46):h
-   for(let v of ws){
-    let dt=sec-v.start+.155,k=out(dt/.323),q=smooth((v.end-sec+.14)/.25)
+   for(let vi=0;vi<ws.length;vi++){
+    let v=ws[vi],holdEnd=vi===ws.length-1?max(a.end,v.start+.28):max(v.end,v.start+.28)
+    let dt=sec-v.start+.155,k=out(dt/.323),q=smooth((holdEnd-sec+.25)/.25)
     layer(v.xCenter,v.yOff-34*(1-k),cap(dt/.139),()=>{
      if(ov.boxOn!==false)layer(0,0,q,()=>{cBoxOp(()=>box(-v.w/2-6,-wh+10,v.w+12,2*wh-20,cRad(7),cFill('#b90824'),gold,1.65))},-.034)
      shadow(9,4);label(v.displayWord,0,m.b,q>.52?cTc(white):cAct(white),q>.52?1:6);shadow()
      if(q>.42)spark(v.w*.47,wh-13,13,q,theta)
     },0,1+.15*sin(k*PI))
    }
-   stripe(stem,halfH+11,cap((sec-a.start)/(a.end-a.start)))
+   stripe(stem,halfH+11,cap((sec-a.start)/max(.05,a.end-a.start)))
    shineCross(0,-halfH-27,61,'#ffebbc')
   }
   if(j===3){
@@ -866,30 +926,38 @@ function crossWords(n){
 }
 function scrollX(j){
  const g=(km?154:135)*(ov.lh||1),yellow='#ffdc72'
+ const envAlpha=rt&&rows.length?smooth((sec-(rows[0].start-.35))/.35)*smooth(((rows[rows.length-1].end+.45)-sec)/.45):1
+ if(envAlpha<.002)return
  let list=[]
- for(let k=-2;k<7;k++)if(abs(k-roll)<2.14)list.push(k)
- if(j===6){
-  for(let s of [-1,1]){let y=s*g*.538;line([[-265,y],[265,y]],'#ffd475',2);lens(245*sin(theta*2)*s,y,113,'#ffac20')}
-  glow(0,0,303,'#ff8f132c')
+ if(rt){
+  const lo=max(0,floor(roll)-3),hi=min(rows.length-1,Math.ceil(roll)+3)
+  for(let k=lo;k<=hi;k++)if(abs(k-roll)<2.14)list.push(k)
+ }else{
+  for(let k=-2;k<7;k++)if(abs(k-roll)<2.14)list.push(k)
  }
- if(j===9){
-  if(ov.boxOn!==false)for(let s of [-1,1])layer(0,0,1,()=>{
-   cBoxOp(()=>{
-    let m=gradient(0,0,272,0,'#b5884b','#fcdea1','#fff8da','#efd5a1')
-    poly([[0,-206],[63,-225],[232,-225],[279,-211],[279,215],[163,201],[0,221]],cFill(m),'#e4b764',4)
-    arch([[0,207],[110,174,273,205]],'#a67735',2)
-   })
-  },0,s,1)
-  shineCross(0,-234,82);lens(0,-199,90,gold)
- }
- if(j===10){
-  for(let s of [-1,1])arch([[s*279,-239],[s*370,0,s*279,239]],gold,2)
- }
- if(j===11){
-  for(let s of [-1,1])layer(s*268,0,1,()=>{rect(-3,-219,6,438,gradient(0,-219,0,219,'#fff30000','#ffd561','#fff30000'));shineCross(0,0,59,gold)})
- }
- for(let k of list.sort((a,b)=>abs(b-roll)-abs(a-roll))){
-  let d=k-roll,b=abs(d),f=smooth(1-b),a=rows[mod(k,4)],s=k%2?-1:1,u=1-f
+ layer(0,0,envAlpha,()=>{
+  if(j===6){
+   for(let s of [-1,1]){let y=s*g*.538;line([[-265,y],[265,y]],'#ffd475',2);lens(245*sin(theta*2)*s,y,113,'#ffac20')}
+   glow(0,0,303,'#ff8f132c')
+  }
+  if(j===9){
+   if(ov.boxOn!==false)for(let s of [-1,1])layer(0,0,1,()=>{
+    cBoxOp(()=>{
+     let m=gradient(0,0,272,0,'#b5884b','#fcdea1','#fff8da','#efd5a1')
+     poly([[0,-206],[63,-225],[232,-225],[279,-211],[279,215],[163,201],[0,221]],cFill(m),'#e4b764',4)
+     arch([[0,207],[110,174,273,205]],'#a67735',2)
+    })
+   },0,s,1)
+   shineCross(0,-234,82);lens(0,-199,90,gold)
+  }
+  if(j===10){
+   for(let s of [-1,1])arch([[s*279,-239],[s*370,0,s*279,239]],gold,2)
+  }
+  if(j===11){
+   for(let s of [-1,1])layer(s*268,0,1,()=>{rect(-3,-219,6,438,gradient(0,-219,0,219,'#fff30000','#ffd561','#fff30000'));shineCross(0,0,59,gold)})
+  }
+  for(let k of list.sort((a,b)=>abs(b-roll)-abs(a-roll))){
+   let d=k-roll,b=abs(d),f=smooth(1-b),a=rt?rows[k]:rows[mod(k,4)],s=k%2?-1:1,u=1-f
   let y=d*g,x=0,angle=0,scale=.79+.21*f,opacity=smooth((2.03-b)/.93)*(.534+.466*f)
   if(j===7){y=d*g*.98-25*b;x=37*d;scale=1-d*.071-.16*u;angle=.033*d}
   if(j===8){y=d*g*.98;x=s*67*u;angle=-.038}
@@ -942,8 +1010,9 @@ function scrollX(j){
      label(m.text,0,m.b,ov.hc?'#141414':(ov.tc&&!ov.hc?ov.tc:'#31130b'))
     })
    }
-  },angle,scale,scale*(j===7?.79+.21*f:1))
- }
+   },angle,scale,scale*(j===7?.79+.21*f:1))
+  }
+ })
 }
 
 async function prepare(){
@@ -953,26 +1022,32 @@ async function prepare(){
 }
 function render(canvas,time,opt={}){
  c=canvas.getContext('2d')
- const {lang='vi',font=0,sub=20,edge=6,fx=6,background=true,scale=1,y=682,cues=(sub>=20?prayers:lyrics)[lang],duration=8,adj=currentAdj}=opt
- ov=adj||{}
- cycle=duration;sec=mod(time,duration);clock=sec*8/duration;theta=T*clock/8
+ const {lang='vi',font=0,sub=20,edge=6,fx=6,background=true,scale=1,y=682,cues=(sub>=20?prayers:lyrics)[lang],duration=8,adj=currentAdj,realTime=false}=opt
+ ov=adj||{};rt=Boolean(realTime)
  rows=cues;face=currentFont;km=lang==='km'
- if(!opt.cues&&sec<rows[0].start-.22)sec+=duration
+ if(rt){
+  cycle=rows.length?max(duration,rows[rows.length-1].end+.5):duration
+  sec=time;clock=time;theta=T*clock/8
+ }else{
+  cycle=duration;sec=mod(time,duration);clock=sec*8/duration;theta=T*clock/8
+  if(!opt.cues&&sec<rows[0].start-.22)sec+=duration
+ }
  idx=0;for(let i=0;i<rows.length;i++)if(sec>=rows[i].start-cueLead(i))idx=i
  roll=0
- for(let i=1;i<=4;i++){
-  let t=i===4?duration+rows[0].start:rows[i].start
-  roll+=smooth((sec-t+.552)/.61)
+ if(rt){
+  for(let i=1;i<rows.length;i++)roll+=smooth((sec-rows[i].start+.552)/.61)
+ }else{
+  for(let i=1;i<=4;i++){
+   let t=i===4?duration+rows[0].start:rows[i].start
+   roll+=smooth((sec-t+.552)/.61)
+  }
+  if(idx===0)roll-=1-smooth((sec-rows[0].start+.552)/.61)
  }
- if(idx===0)roll-=1-smooth((sec-rows[0].start+.552)/.61)
- beat=exp(-mod(clock-.27,2)*4.1)
+ beat=rt?rows.reduce((sum,z)=>{const dt=sec-z.start+.076;return dt>=0?max(sum,exp(-dt*5.1)):sum},0):rows.reduce((sum,z)=>max(sum,exp(-mod(sec-z.start+.076,cycle)*5.1)),0)
  c.save();c.setTransform(canvas.width/720,0,0,canvas.height/1280,0,0)
  c.clearRect(0,0,720,1280);c.textAlign='center';c.lineJoin='round';c.lineCap='round'
  if(background){c.drawImage(stage,0,0,720,1280);rect(0,0,720,1280,gradient(0,0,0,1280,'#04102425','#05102538','#0b020fbd','#14041097','#0e030513'))}
- beat=rows.reduce((sum,z)=>max(sum,exp(-mod(sec-z.start+.076,cycle)*5.1)),0)
- 
- 
- if(sub>=0)layer(360,y,1,()=>sub>=20?crossWords(sub):sub<10?phrase(sub):marquee(sub),0,scale)
+ if(sub>=0&&rows.length)layer(360,y,1,()=>sub>=20?crossWords(sub):sub<10?phrase(sub):marquee(sub),0,scale)
  if('letterSpacing' in c)c.letterSpacing='0px'
  c.restore()
 }
@@ -983,7 +1058,7 @@ const Ring=(()=>{'use strict';
 const W=1080,H=1920,TAU=2*Math.PI,{sin,cos,abs,pow,PI}=Math;
 const sat=x=>Math.max(0,Math.min(1,x)),ease=x=>sat(x)**3*(10-15*sat(x)+6*sat(x)**2),out=x=>1-(1-sat(x))**4,rand=k=>((sin(k*491.312+1)*41352.27)%1+1)%1;
 const faces={vi:['BeVietnamPro-Bold','Lora-Bold','Montserrat-Bold'],km:['Battambang-Bold','Suwannaphum-Bold','KantumruyPro_wght']};
-let frames=[],bg,ctx,lang,km,font,fps=30,rows,style,rv={lh:1,ls:0,wrapScale:1,bold:true,italic:false,tc:null,hc:null,sc:null,sw:null,strokeOn:null,bc:null,bo:null,br:null,boxOn:null};
+let frames=[],bg,ctx,lang,km,font,fps=30,rows,style,rt=false,rv={lh:1,ls:0,wrapScale:1,bold:true,italic:false,tc:null,hc:null,sc:null,sw:null,strokeOn:null,bc:null,bo:null,br:null,boxOn:null};
 const rTc=d=>rv.tc||d,rHc=d=>rv.hc||d,rAct=d=>rv.hc||rv.tc||d,rRad=d=>rv.br!=null?rv.br:d,rFill=d=>rv.bc||d
 const rBoxOp=fn=>{if(rv.boxOn===false)return;if(rv.bo!=null)wrap(0,0,rv.bo/100,fn);else fn()}
 function rOptBox(cx,cy,mw,mh,r=16){
@@ -1074,10 +1149,13 @@ function cueAt(t){
 }
 function ribbon(t){
  for(let i=0;i<rows.length;i++){
-  let c=rows[i],age=t-c.start+.4,exit=(rows[i+1]?.start??8.13)-t-.07;
+  let c=rows[i],age=t-c.start+.4
+  let hasNext=i+1<rows.length,rawNext=hasNext?rows[i+1].start:(rt?c.end+.24:8.13)
+  let isGap=rt&&(!hasNext||(rawNext-c.end)>.40)
+  let exit=(isGap?(c.end+.24):rawNext)-t-(isGap?0:.07);
   if(age<=0||exit<=0)continue
-  let open=out(age/.48)*ease(exit/.39),v=out(age/.47),dir=i%2?1:-1
-  wrap(540,1037+(1-v)*64-(1-ease(exit/.34))*81,ease(age/.12)*ease(exit/.27),()=>{
+  let open=out(age/.48)*ease(exit/(isGap?.24:.39)),v=out(age/.47),dir=i%2?1:-1
+  wrap(540,1037+(1-v)*64-(1-ease(exit/.34))*81,ease(age/.12)*ease(exit/(isGap?.22:.27)),()=>{
    let m=setup(c.text,779,km?108:111),{w,h,base}=m,a=(w+108)/2,baseB=(km?128:107)*(.6+.4*(rv.lh||1)),b=m.lines.length>1?Math.max(baseB,(m.totalH||m.h)/2+28):baseB
    ctx.rotate(dir*(.025+.065*(1-v))+.007*sin(t*PI))
    if(rv.boxOn!==false)for(let s of [-1,1])wrap(0,0,ease(age/.3),()=>{
@@ -1115,17 +1193,29 @@ function ribbon(t){
  }
 }
 function couplet(t){
- for(let i=0;i<4;i+=2){
- let cs=rows.slice(i,i+2),age=t-cs[0].start+.38,exit=(i?8:rows[2]?.start??8)-t-.04
+ const stepI=2,limitI=rt?rows.length:4
+ for(let i=0;i<limitI;i+=stepI){
+ let rawCs=rows.slice(i,i+2)
+ if(!rawCs.length)continue
+ let internalGap=rt&&rawCs[1]&&(rawCs[1].start-rawCs[0].end>.40)
+ let splitIdx=internalGap?(t<rawCs[1].start-.32?0:1):-1
+ let cs=internalGap?[rawCs[splitIdx]]:rawCs
+ let firstC=cs[0],lastC=cs[cs.length-1]
+ let age=t-firstC.start+.38
+ let hasNext=internalGap?(splitIdx===0?false:(i+2<rows.length)):(i+2<rows.length)
+ let rawExit=internalGap?(splitIdx===0?(firstC.end+.24):(i+2<rows.length?rows[i+2].start:lastC.end+.24)):(i+2<rows.length?rows[i+2].start:(rt?lastC.end+.24:8))
+ let isGap=rt&&(!hasNext||(rawExit-lastC.end)>.40)
+ let exit=(isGap?(lastC.end+.24):rawExit)-t-(isGap?0:.04)
  if(age<0||exit<0)continue
- wrap(540,1042-86*(1-ease(exit/.4)),ease(exit/.36),()=>{
-  const ms=cs.map((c,j)=>setup(c.text,877,(j?140:104)-(km?12:0),{maxLines:2}))
+ wrap(540,1042-86*(1-ease(exit/(isGap?.24:.4))),ease(exit/(isGap?.22:.36)),()=>{
+  const ms=cs.map((c,j)=>setup(c.text,877,((cs.length===1&&((i+(splitIdx>0?1:0))%2===1))||j?140:104)-(km?12:0),{maxLines:2}))
   const h0=ms[0].totalH||ms[0].h,h1=ms[1]?(ms[1].totalH||ms[1].h):0
   const multi=ms[0].lines.length>1||(ms[1]&&ms[1].lines.length>1)
   const baseGap=166*(rv.lh||1),extra=multi?Math.max(0,(h0+h1)*.56+34-baseGap):0
-  const zs=[-76*(rv.lh||1)-extra*.45,90*(rv.lh||1)+extra*.55]
+  const zs=cs.length===1?[0]:[-76*(rv.lh||1)-extra*.45,90*(rv.lh||1)+extra*.55]
   cs.forEach((c,j)=>{
-   let start=t-c.start+.29,pr=out(start/.5),m=setup(c.text,877,(j?140:104)-(km?12:0),{maxLines:2}),z=zs[j]
+   let isAcc=cs.length===1?((i+(splitIdx>0?1:0))%2===1):Boolean(j)
+   let start=t-c.start+.29,pr=out(start/.5),m=ms[j],z=zs[j]
    wrap(0,z+(1-pr)*57,ease(start/.3),()=>{
     rOptBox(0,0,m.w,m.totalH||m.h)
     if(km){
@@ -1138,7 +1228,7 @@ function couplet(t){
      wrap(w.xCenter,w.yOff+33*(1-d),ease(wordage/.28),()=>{
       let k=1+.048*sin(d*PI);ctx.scale(k,k)
       let gold=grad(0,-m.h*.54,0,m.h*.48,'#ffffe4','#ffe690','#ffba44')
-      shadow(16,8,'#0a000ae8');label(w.displayWord,0,m.base,j?rAct(gold):rTc('#fff9e8'),11);shadow()
+      shadow(16,8,'#0a000ae8');label(w.displayWord,0,m.base,isAcc?rAct(gold):rTc('#fff9e8'),11);shadow()
      })
     }
    })
@@ -1147,7 +1237,7 @@ function couplet(t){
    let q=out((t-cs[1].start+.12)/1.05),d=ms[1].w*.54,yShift=extra*.55+(ms[1].lines.length>1?Math.max(0,(h1-ms[1].h)*.5):0);
    let x=v=>d*(2*v-1),y=v=>(222-27*sin(PI*v)-16*v)*(.5+.5*(rv.lh||1))+yShift
    if(q>0){
-    for(let i=1;i<=80*q;i++)line([[x((i-1)/80),y((i-1)/80)],[x(i/80),y(i/80)]],'#ffd869',1+7*sin(PI*i/80))
+    for(let ki=1;ki<=80*q;ki++)line([[x((ki-1)/80),y((ki-1)/80)],[x(ki/80),y(ki/80)]],'#ffd869',1+7*sin(PI*ki/80))
     spark(x(q),y(q),23,.95-q**12*.86,q*2)
    }
   }
@@ -1161,12 +1251,20 @@ function snow(w,b){
  fill(grad(0,-b,0,-b+31,'#fff','#fff','#bcd4e7'))
 }
 function rolling(t,ice){
+ if(!rows.length)return
  let p=0
- for(let i=1;i<4;i++)p+=ease((t-rows[i].start+.55)/.63)
- p+=ease((t-7.42)/.58)
- if(t<.49)p-=1-ease((t+.58)/1.07)
- let fade=ease((8-t)/.52)*ease(t/.35),step=(km?222:190)*(rv.lh||1),activeHalf=0
- for(let i=0;i<4;i++){
+ if(rt){
+  for(let i=1;i<rows.length;i++)p+=ease((t-rows[i].start+.55)/.63)
+ }else{
+  for(let i=1;i<4;i++)p+=ease((t-rows[i].start+.55)/.63)
+  p+=ease((t-7.42)/.58)
+  if(t<.49)p-=1-ease((t+.58)/1.07)
+ }
+ let fade=rt?ease((t-(rows[0].start-.35))/.35)*ease(((rows[rows.length-1].end+.45)-t)/.45):(ease((8-t)/.52)*ease(t/.35))
+ if(fade<.001)return
+ let step=(km?222:190)*(rv.lh||1),activeHalf=0
+ const lo=rt?Math.max(0,Math.floor(p)-3):0,hi=rt?Math.min(rows.length-1,Math.ceil(p)+3):3
+ for(let i=lo;i<=hi;i++){
   let c=rows[i],d=i-p,f=ease(1-abs(d)),s=.84+.16*f,a=(.56+.44*f)*ease((1.83-abs(d))/.99)
   if(a<.001)continue
   wrap(540,1062+d*step,fade*a,()=>{
@@ -1185,7 +1283,7 @@ function rolling(t,ice){
     rOptBox(0,0,w,m.totalH||h)
     shadow(17,7,'#000b');label(m.text,0,base,rTc('#fffbf2'),12);shadow()
     wrap(0,0,f,()=>{
-     let lit=km?ease((t-c.start+.12)/.7):sat((t-c.start+.09)/(c.end-c.start))
+     let lit=km?ease((t-c.start+.12)/.7):sat((t-c.start+.09)/Math.max(.05,c.end-c.start))
      ctx.beginPath();ctx.rect(-a,-b,2*a*lit,b*2);ctx.clip()
      label(m.text,0,base,rAct(grad(0,-h/2,0,h/2,'#fff7c9','#ffdc65','#ffb733')),-1)
     })
@@ -1197,14 +1295,16 @@ function rolling(t,ice){
    line([[-414,0],[414,0]],g,2.4);spark(365*sin(PI*t/2+s),0,14,.9,t*1.1)
  })
 }
-function draw(canvas,t,which=0,locale='vi',type=0,transparent=false,adj=currentAdj){
- t=(t+8)%8;style=which;lang=locale;km=lang==='km';font=currentFont;rows=custom||lyrics[lang];ctx=canvas.getContext('2d');rv=adj||{}
+function draw(canvas,t,which=0,locale='vi',type=0,transparent=false,adj=currentAdj,realCues=null){
+ rt=Boolean(realCues&&realCues.length)
+ if(!rt)t=(t+8)%8
+ style=which;lang=locale;km=lang==='km';font=currentFont;rows=rt?realCues:(custom||lyrics[lang]);ctx=canvas.getContext('2d');rv=adj||{}
  ctx.save();ctx.setTransform(canvas.width/W,0,0,canvas.height/H,0,0);ctx.textAlign='center';ctx.lineJoin='round';ctx.lineCap='round';ctx.clearRect(0,0,W,H)
  try{
   if(!transparent){
    ctx.drawImage(bg,0,0,W,H);ctx.fillStyle=grad(0,0,0,H,'#04112526','#0c0b2742','#0c060fbe','#0d070c78','#1e080841');ctx.fillRect(0,0,W,H)
   }
-  fest(t)
+  fest(Math.max(0,t))
   if(style===0)ribbon(t);else if(style===1)couplet(t);else rolling(t,style===2);
  }finally{
   if('letterSpacing' in ctx)ctx.letterSpacing='0px'
@@ -1219,7 +1319,7 @@ const E=x=>min(1,max(x,0)),smooth=x=>(x=E(x),x*x*(3-2*x)),out=x=>1-(1-E(x))**4
 const rand=n=>{let x=sin(n*324.129+53)*352.49;return x-floor(x)}
 const gold='#ffdc85',cream='#fff5de',navy='#122241',ink='#321721'
 const TS=540/1080
-let c,t,q,k,u,L,a,A,I,phase,prev,back,tv={lh:1,ls:0,wrapScale:1,bold:true,italic:false,tc:null,hc:null,sc:null,sw:null,strokeOn:null,bc:null,bo:null,br:null,boxOn:null}
+let c,t,q,k,u,L,a,A,I,phase,prev,back,rt=false,tv={lh:1,ls:0,wrapScale:1,bold:true,italic:false,tc:null,hc:null,sc:null,sw:null,strokeOn:null,bc:null,bo:null,br:null,boxOn:null}
 const tTc=d=>tv.tc||d,tHc=d=>tv.hc||d,tAct=d=>tv.hc||tv.tc||d,tRad=d=>tv.br!=null?tv.br*TS:d,tFill=d=>tv.bc||d
 const tBoxOp=fn=>{if(tv.boxOn===false)return;if(tv.bo!=null)fade(tv.bo/100,fn);else fn()}
 function tOptBox(x,y,text,sz,f,limit=444,padX=16,padY=9,opts={}){
@@ -1375,8 +1475,8 @@ function rosary(){
  let f=E((t-a.start+.12)/.38)
  const rm=tFit(a.text,83,'Dance',436,{maxH:230,rotMargin:16}),ch=max(228,(rm.totalH||rm.h)+64),cw=max(515,rm.w+72),uy=rm.lines.length>1?max(0,(rm.totalH-rm.h)*.5)+14:0
  at(270,487,1,-.07,()=>{tOptBox(0,0,a.text,83,'Dance',436,16,9,{maxH:230,rotMargin:16});c.save();c.beginPath();c.rect(-cw/2,-ch/2,cw*out(f),ch);c.clip();label(a.text,0,0,83,'Dance',tTc(cream),436,true,0,navy,{maxH:230,rotMargin:16});if(tv.hc){c.beginPath();c.rect(-cw/2,-ch/2,cw*u,ch);c.clip();label(a.text,0,0,83,'Dance',tv.hc,436,true,-1,navy,{maxH:230,rotMargin:16})}c.restore();path('M-175 '+(67+uy)+'Q-104 '+(35+uy)+' 182 '+(48+uy)+'Q-51 '+(41+uy)+' -175 '+(67+uy),gold);at(349*u-175,64+uy-16*sin(u*2),.68,1.18,()=>{path('M0 0Q-7 -35 4 -56Q24 -98 8 -119Q-27 -88 -13 -61L-5 -55L-13 -57Q-11 -33 -4 -28Z',vert(-119,119,cream,gold,'#cf8226'));path('M0 0Q-8 -71 9 -106',null,'#b77123',1.4);glint(0,0,10)},.93)})
- for(let i=0;i<=32;i++){let x=20+i*15.6,y=626+sin(PI*i/32)*87;let on=i<=32*(k+u)/4;if(i)line(x-15.6,626+sin(PI*(i-1)/32)*87,x,y,gold,1.1)
- dot(x,y,i%8?6:10,vert(y-7,13,on?'#fff':cream,on?gold:'#97c1d9',on?'#bd7426':'#547b9b'));dot(x-2,y-2.4,1.6,'#fff');if(on&&i>32*(k+u)/4-1)glint(x,y,17)}
+ for(let i=0;i<=32;i++){let x=20+i*15.6,y=626+sin(PI*i/32)*87;let on=i<=32*((k%4)+u)/4;if(i)line(x-15.6,626+sin(PI*(i-1)/32)*87,x,y,gold,1.1)
+ dot(x,y,i%8?6:10,vert(y-7,13,on?'#fff':cream,on?gold:'#97c1d9',on?'#bd7426':'#547b9b'));dot(x-2,y-2.4,1.6,'#fff');if(on&&i>32*((k%4)+u)/4-1)glint(x,y,17)}
  at(270,718,1,.1*sin(phase*2),()=>{line(0,0,0,44,gold,2);dot(0,21,6,gold);cross(0,76,1.08)})
 }
 function burst(x,y,r,m,color){
@@ -1411,6 +1511,7 @@ function brush(x,y,w,h,v){at(x,y,1,-.06,()=>{for(let j=0;j<22;j++){let yy=h*(j/2
 function impact(){
  if(back){sky('#08090e','#262c40');if(photo[0].naturalWidth){let s=1+.045*(1-cos(phase));at(270,480,s,0,()=>c.drawImage(photo[0],-270,-480,540,960))}box(0,0,540,960,'#05082060')}
  let idx=max(0,a.words.filter(w=>w.start<t+.045).length-1),active=a.words[idx]||a.words[0]||{word:a.text||' ',start:a.start,end:a.end},fin=idx===a.words.length-1
+ let isSingleWord=a.words.length<=1,useYellow=isSingleWord?(k%2===1):fin,useBrush=isSingleWord||fin||idx===0
  let v=(t-active.start+.048),p=out(v/.14),s=1+sin(PI*E(v/.24))*.085
  at(270,314,1,.05*sin(phase*2),()=>{cross(0,0,1.2,cream);glow(0,-14,55,'#fff5c080')})
  let txt=String(active.word||' ').trimEnd().toUpperCase()
@@ -1418,12 +1519,13 @@ function impact(){
  let size=min(142,safeMax/(measure(txt,142,'Anton')||1)*142)
  let w=measure(txt,size,'Anton')
  at(270,487+25*(1-p),(.78+.22*p)*s,(1-p)*-.08,()=>{
- if(tv.boxOn!==false&&(fin||idx===0||tv.boxOn===true)){let paint=tv.bc||(fin?'#ffda28':'#ea3424');tBoxOp(()=>{at(0,0,1,-.06,()=>box(-w/2-12,-size*.61,w+24,size*1.27,paint,tRad(4)));if(!tv.bc&&(fin||idx===0))brush(0,1,w+64,size*1.36,paint)})}
- label(txt,0,0,size,'Anton',fin?tAct('#191521'):tTc('#ffffff'),417,!fin,fin?0:3,'#260d18',{singleLine:true,ignoreSafeClamp:true})
+ if(tv.boxOn!==false&&(useBrush||tv.boxOn===true)){let paint=tv.bc||(useYellow?'#ffda28':'#ea3424');tBoxOp(()=>{at(0,0,1,-.06,()=>box(-w/2-12,-size*.61,w+24,size*1.27,paint,tRad(4)));if(!tv.bc&&useBrush)brush(0,1,w+64,size*1.36,paint)})}
+ label(txt,0,0,size,'Anton',useYellow?tAct('#191521'):tTc('#ffffff'),417,!useYellow,useYellow?0:3,'#260d18',{singleLine:true,ignoreSafeClamp:true})
  })
- let old=k?A[k-1].text:''
- if(k){const om=tFit(old,33,'Be',400,{maxLines:2});let oy=487+max(153*(tv.lh||1),size*.68+(om.totalH||om.h)*.5+18);tOptBox(270,oy,old,33,'Be',400,16,9,{maxLines:2});label(old,270,oy,33,'Be',tTc(cream),400,true,3,'#231414',{maxLines:2})}
- for(let i=0;i<4;i++)box(201+i*36,724,29,5,i<=k?(tv.hc||'#ffdf38'):'#ffffff60',3)
+ let showOld=k>0&&(!rt||(a.start-A[k-1].end)<=2.0)
+ let old=showOld?A[k-1].text:''
+ if(showOld){const om=tFit(old,33,'Be',400,{maxLines:2});let oy=487+max(153*(tv.lh||1),size*.68+(om.totalH||om.h)*.5+18);tOptBox(270,oy,old,33,'Be',400,16,9,{maxLines:2});label(old,270,oy,33,'Be',tTc(cream),400,true,3,'#231414',{maxLines:2})}
+ for(let i=0;i<4;i++)box(201+i*36,724,29,5,i<=(k%4)?(tv.hc||'#ffdf38'):'#ffffff60',3)
 }
 function leaf(x,y,r,d,color){at(x,y,r,d,()=>path('M0 0Q-17 -12 0 -41Q16 -19 0 0',color))}
 function pine(x,y,rot,l=1){
@@ -1449,7 +1551,7 @@ function bells(){
  for(let d of [-1,1])at(270,171,d,0,()=>path('M0 0C84 -113 118 47 0 0',vert(-35,75,'#ff7670','#d21629','#7c0219'),gold,1.7))
  dot(270,171,14,'#e33633');glint(277,162,7)
  let p=out((t-a.start+.18)/.36)
- let r=k?1+(k-1)%2:0
+ let r=rt?(k%3):(k?1+(k-1)%2:0)
  const bm=tFit(A[k-r].text,43,'Moul',405,{maxLines:2})
  let y=453,bh=max(123*(.6+.4*(tv.lh||1)),bm.lines.length>1?(bm.totalH||bm.h)+30:0)
  at(270,y,1,(1-p)*.11,()=>{
@@ -1458,7 +1560,7 @@ function bells(){
   box(-227,-bh/2,454,bh,tFill(grad(-224,0,224,0,'#a70d24','#de2d3c','#af1527')),tRad(10));for(let d of [-1,1])line(-219,(bh/2-11)*d,219,(bh/2-11)*d,gold,1.5)
  })
  label(A[k-r].text,0,0,43,'Moul',tTc(cream),405,true,0,navy,{maxLines:2})})
- if(k){
+ if(r>0){
   let curY=max(497,453+bh/2+10)
   for(let h=1;h<=r;h++){
    const hm=tFit(A[k-r+h].text,43,'Bat',420,{maxLines:2}),ly=curY+max(93*(tv.lh||1),(hm.totalH||hm.h)+24)*(h===1?1:0)+(h>1?max(93*(tv.lh||1),(hm.totalH||hm.h)+24):0)
@@ -1498,7 +1600,8 @@ function page(){
  mary(prayer,268,164,228)
  for(let d of [-1,1])for(let j=0;j<5;j++)leaf(265+d*(136+j*14),771-j*10,.8,-d*(1.4-j*.45),'#357d75')
  for(let j=0;j<6;j++)blossom([94,63,135,430,467,389][j],[765,720,789,765,720,789][j],[1.12,.74,.65][j%3],j+.13*sin(phase),'#c64d78')
- const realRows=A.filter(s=>String(s?.text||'').trim().length>0),useRows=realRows.length?realRows:A
+ const pageStart=rt?(k-(k%6)):0
+ const realRows=rt?A.slice(pageStart,pageStart+6):A.filter(s=>String(s?.text||'').trim().length>0),useRows=realRows.length?realRows:A
  let realK=useRows.indexOf(a);if(realK<0)realK=max(0,useRows.length-1)
  const avail=395,pMaxH=useRows.length<=3?floor((avail-24*max(0,useRows.length-1))/max(1,useRows.length)):(useRows.length>4?68:84)
  let ms=useRows.map((s,j)=>tFit(s.text,j===0?37:j===5?39:35,j===0?'Moul':'Han',344,{maxLines:3,maxH:pMaxH}))
@@ -1563,16 +1666,33 @@ function dawn(){
 }
 let photo=[];
 const styles=[stable,vigil,rosary,river,impact,bells,calendar,page,song,dawn]
-function render(canvas,i,time,bg=0,adj=currentAdj){
- c=canvas.getContext('2d');I=i;L=tracks[i].previewSec;t=(time%L+L)%L;q=t/L;phase=T*q;A=tracks[i].segments;k=max(0,A.filter(v=>v.start<=t+.14).length-1);a=A[k];u=E((t-a.start)/(a.end-a.start));tv=adj||{}
+function render(canvas,i,time,bg=0,adj=currentAdj,realTime=false){
+ c=canvas.getContext('2d');I=i;rt=Boolean(realTime);A=tracks[i].segments
+ if(rt){
+  L=tracks[i].previewSec;t=time;q=t/L;phase=T*q
+  k=max(0,A.filter(v=>v.start<=t+.14).length-1);a=A[k];u=a?E((t-a.start)/max(.05,a.end-a.start)):0;tv=adj||{}
+ }else{
+  L=tracks[i].previewSec;t=(time%L+L)%L;q=t/L;phase=T*q
+  k=max(0,A.filter(v=>v.start<=t+.14).length-1);a=A[k];u=a?E((t-a.start)/max(.05,a.end-a.start)):0;tv=adj||{}
+ }
  c.save();c.setTransform(canvas.width/540,0,0,canvas.height/960,0,0);c.clearRect(0,0,540,960)
  c.lineJoin=c.lineCap='round';back=bg===0
  try{
   if(bg>0&&bg<4){if(photo[bg-1].naturalWidth)c.drawImage(photo[bg-1],0,0,540,960);box(0,0,540,960,bg===1?vert(60,840,'#03101f49','#03081787','#050817a8','#07091788','#030b1a44'):'#07142991')}
   if(bg===4)box(0,0,540,960,'#17191f')
-  let last=L-t
-  if(bg!==5){styles[i]();if(last<.38||t<.22)fade(1-smooth(min(last/.38,t/.22)),()=>box(0,0,540,960,'#090d1d'))}
-  else fade(smooth(min(last/.38,t/.22)),styles[i])
+  if(rt&&bg===5){
+   if(!a)return
+   const hasPrev=k>0,prevGap=hasPrev?(a.start-A[k-1].end):1
+   const inA=(!hasPrev||prevGap>.40)?smooth((t-(a.start-(hasPrev?.20:.22)))/.20):1
+   const hasNext=k+1<A.length,nextGap=hasNext?(A[k+1].start-a.end):1
+   const outA=(!hasNext||nextGap>.40)?smooth(((a.end+.24)-t)/.22):1
+   const envA=inA*outA
+   if(envA>.002)fade(envA,styles[i])
+  }else{
+   let last=L-t
+   if(bg!==5){styles[i]();if(last<.38||t<.22)fade(1-smooth(min(last/.38,t/.22)),()=>box(0,0,540,960,'#090d1d'))}
+   else fade(smooth(min(last/.38,t/.22)),styles[i])
+  }
  }finally{
   if('letterSpacing' in c)c.letterSpacing='0px'
   c.restore()
@@ -2114,7 +2234,7 @@ function prayerDraw(r){
  }
 
  function reader(){
-  const last=N-1,fade=page===last?ease((u-.66)/.34):0
+  const last=N-1,fade=(!noWrap&&page===last)?ease((u-.66)/.34):0
   const d=m===6?ease((u-.52)/.48):m===7?.33*u+.67*ease((u-.34)/.66):m===8?ease((u-.48)/.52):m===9?ease((u-.58)/.42):ease((u-.44)/.56)
   const active=min(last,page+d),h=m===6?124:146,Y=m===6?106:0
   const pivot=f=>last<=4?last/2:max(2,min(last-2,f)),offset=f=>Y+h*(f-pivot(f))
@@ -2347,8 +2467,8 @@ function draw(canvas,baseR,seconds,adjOv={},cues=null){
   if(cues?.length){
    if(R){
     const sRows=expandScrollCues(cues,isKm)
-    if(!sRows.length||seconds<sRows[0].start-0.32||seconds>sRows[sRows.length-1].end+0.40)return
-    const envAlpha=ease((seconds-(sRows[0].start-0.32))/0.28)*ease(((sRows[sRows.length-1].end+0.40)-seconds)/0.34)
+    if(!sRows.length||seconds<sRows[0].start-0.35||seconds>sRows[sRows.length-1].end+0.45)return
+    const envAlpha=ease((seconds-(sRows[0].start-0.35))/0.35)*ease(((sRows[sRows.length-1].end+0.45)-seconds)/0.45)
     c.globalAlpha*=envAlpha
     let ri=0
     for(let j=0;j<sRows.length;j++){if(seconds>=sRows[j].start)ri=j;else break}
@@ -2366,12 +2486,22 @@ function draw(canvas,baseR,seconds,adjOv={},cues=null){
     let ci=-1
     for(let j=0;j<cues.length;j++){
      const cs=Number(cues[j].start)||0
-     const ce=j+1<cues.length&&(Number(cues[j+1].start)-Number(cues[j].end)<0.14)?Number(cues[j+1].start):Number(cues[j].end)||0
-     if(seconds>=cs-0.04&&seconds<=ce+0.06){ci=j;break}
+     const rawEnd=Number(cues[j].end)||cs+0.5
+     const hasNext=j+1<cues.length
+     const nxtS=hasNext?(Number(cues[j+1].start)||rawEnd):rawEnd+0.24
+     const ce=(hasNext&&(nxtS-rawEnd)<=0.40)?nxtS:(rawEnd+0.24)
+     if(seconds>=cs-0.04&&seconds<=ce){ci=j;break}
     }
     if(ci<0)return
     const cs=(Number(cues[ci].start)||0)-0.03
-    const ce=(j=>j+1<cues.length&&(Number(cues[j+1].start)-Number(cues[j].end)<0.14)?Number(cues[j+1].start):(Number(cues[j].end)||0)+0.05)(ci)
+    const ce=(j=>{
+     const rawEnd=Number(cues[j].end)||cs+0.5
+     if(j+1<cues.length){
+      const nxtS=Number(cues[j+1].start)||rawEnd
+      return (nxtS-rawEnd)<=0.40?nxtS:(rawEnd+0.24)
+     }
+     return rawEnd+0.24
+    })(ci)
     const uCue=mapCueU(seconds,cs,ce)
     const flat=[]
     for(let j=0;j<cues.length;j++){
@@ -2451,24 +2581,167 @@ function buildTextCues(text,dur){
  const usable=Math.max(1.2,dur-0.45),step=usable/lines.length
  return lines.map((ln,idx)=>({start:0.2+idx*step,end:0.2+(idx+1)*step-0.04,text:ln,_timeUnit:'sec'}))
 }
-function segment(input,count,t,dur){
- let i=0
- while(i+count<input.length&&input[i+count].start<=t)i+=count
- const part=input.slice(i,i+count),p0=part[0].start
- let end=Math.max(p0+.1,input[i+count]?.start??part.at(-1).end+.2)
- const rawSpan=Math.max(.1,end-p0),estRate=dur/rawSpan
- if(input[i+count]&&estRate>1.375)end+=rawSpan*(.04/dur)
- const pre=Math.min(.16,.22/Math.max(1,estRate))
- const start=p0-pre
- const r=dur/Math.max(.1,end-start)
- const at=v=>{
-  if(v<p0&&estRate>1.375)return Math.max(.04,pre*r*Math.max(0,(v-(p0-.16))/.16))
-  return (v-start)*r
+const normCueCache=new WeakMap()
+const SENTENCE_END_RE=/[.!?…;:។៕៚]["'”»)\]]*$/
+const CLAUSE_BREAK_RE=/[,、ៗ]["'”»)\]]*$/
+function getAdventChunkProfile(style,isKm){
+ if(isNoelType(style)){
+  const cfg=getNoelCfg(style,isKm?'km':'vi')||{}
+  const sel=String(style?.selection||'')
+  const g=cfg.g||(sel.startsWith('R')?'R':'D')
+  if(g==='R')return isKm?{key:'scroll_km',minW:3,targetW:4,maxW:5}:{key:'scroll_vi',minW:3,targetW:5,maxW:7}
+  return isKm?{key:'lit_km',minW:4,targetW:5,maxW:6}:{key:'lit_vi',minW:4,targetW:6,maxW:8}
  }
- const rows=part.map(fill).map(a=>({...a,start:at(a.start),end:at(a.end),words:a.words.map(w=>({...w,start:at(w.start),end:at(w.end)}))}))
- rows._contNext=Boolean(input[i+count])&&(input[i+count].start-part.at(-1).end)<.12
- while(rows.length<count)rows.push({text:' ',start:dur+rows.length,end:dur+rows.length+.1,words:[{word:' ',start:dur+rows.length,end:dur+rows.length+.1}]})
- return [rows,Math.max(0,Math.min(dur-.001,at(t)))]
+ const sel=String(style?.selection||'')
+ if(sel==='D05'||sel==='C05'){
+  return isKm?{key:'acc3_km',minW:2,targetW:3,maxW:3}:{key:'acc3_vi',minW:2,targetW:3,maxW:4}
+ }
+ if(sel==='D14'){
+  return isKm?{key:'lit_km',minW:4,targetW:5,maxW:6}:{key:'lit_vi',minW:4,targetW:6,maxW:8}
+ }
+ if(sel.startsWith('R')||sel==='B03'||sel==='B04'||sel==='C02'||sel==='C06'||sel==='C08'){
+  return isKm?{key:'scroll_km',minW:3,targetW:4,maxW:5}:{key:'scroll_vi',minW:3,targetW:5,maxW:7}
+ }
+ return isKm?{key:'plate_km',minW:2,targetW:3.5,maxW:5}:{key:'plate_vi',minW:2,targetW:3.5,maxW:5}
+}
+function splitRunBalanced(run,{minW,targetW,maxW}){
+ const n=run.length
+ if(n<=maxW)return [run]
+ let groups=Math.max(Math.ceil(n/maxW),Math.round(n/targetW))
+ while(groups>1&&Math.floor(n/groups)<minW)groups--
+ if(groups===1&&n>maxW)groups=Math.min(2,Math.floor(n/Math.min(minW,2))||1)
+ const out=[]
+ let cur=0
+ for(let g=0;g<groups;g++){
+  const rem=n-cur,groupsLeft=groups-g
+  if(groupsLeft<=1){out.push(run.slice(cur));break}
+  const ideal=Math.ceil(rem/groupsLeft)
+  let size=ideal,bestDelta=99
+  for(let cand=Math.max(minW,ideal-1);cand<=Math.min(maxW,ideal+1);cand++){
+   if(cur+cand>=n)continue
+   const tok=run[cur+cand-1]
+   if(tok.nlBreak||CLAUSE_BREAK_RE.test(tok.word.trim())){
+    const remAfter=rem-cand
+    if(remAfter>=(groupsLeft-1)*minW&&remAfter<=(groupsLeft-1)*maxW){
+     const delta=Math.abs(cand-ideal)
+     if(delta<bestDelta){bestDelta=delta;size=cand}
+    }
+   }
+  }
+  out.push(run.slice(cur,cur+size))
+  cur+=size
+ }
+ return out
+}
+function normalizeAdventCues(rawCues,{lang='vi',style=null}={}){
+ if(!Array.isArray(rawCues)||!rawCues.length)return []
+ const isKm=lang==='km'||(!lang&&rawCues.some(c=>/[\u1780-\u17FF\u19E0-\u19FF]/.test(String(c?.text||''))))
+ const prof=getAdventChunkProfile(style,isKm)
+ const cacheKey=(isKm?'km':'vi')+'|'+prof.key+'|'+rawCues.length
+ let perInput=normCueCache.get(rawCues)
+ if(!perInput){perInput=new Map();normCueCache.set(rawCues,perInput)}
+ const cachedVal=perInput.get(cacheKey)
+ if(cachedVal)return cachedVal
+
+ const atoms=[]
+ for(const cue of rawCues){
+  if(!cue)continue
+  const cStart=Number(cue.start),cEnd=Number(cue.end)
+  const safeStart=Number.isFinite(cStart)?cStart:0
+  const safeEnd=Number.isFinite(cEnd)?Math.max(safeStart+0.04,cEnd):safeStart+0.5
+  const rawText=String(cue.text??'').trim()
+  const cueAtoms=[]
+  if(Array.isArray(cue.words)&&cue.words.length>0){
+   if(cue.words.length===1){
+    const w0=cue.words[0],wStr=String(w0?.word??'').trim()
+    if(!wStr)continue
+    const ws=Number.isFinite(Number(w0.start))?Number(w0.start):safeStart
+    const we=Number.isFinite(Number(w0.end))?Math.max(ws+0.02,Number(w0.end)):safeEnd
+    const sub=adventSplitWords(wStr,isKm||/[\u1780-\u17FF\u19E0-\u19FF]/.test(wStr))
+    if(sub.length>1){
+     const weights=sub.map(t=>{const cl=t.replace(/\s+$/,'');return Math.max(1,adventSplitGraphemes(cl,isKm).length)+(SENTENCE_END_RE.test(cl)?0.4:CLAUSE_BREAK_RE.test(cl)?0.2:0)})
+     const tot=weights.reduce((a,b)=>a+b,0)||1,span=we-ws
+     let acc=0
+     for(let si=0;si<sub.length;si++){
+      const t0=ws+(acc/tot)*span;acc+=weights[si];const t1=ws+(acc/tot)*span
+      cueAtoms.push({word:sub[si],start:t0,end:Math.max(t0+0.02,t1),nlBreak:false})
+     }
+    }else{
+     cueAtoms.push({word:String(w0.word??wStr),start:ws,end:we,nlBreak:false})
+    }
+   }else{
+    for(const w of cue.words){
+     const wStr=String(w?.word??'')
+     if(!wStr.trim())continue
+     const ws=Number.isFinite(Number(w.start))?Number(w.start):safeStart
+     const we=Number.isFinite(Number(w.end))?Math.max(ws+0.02,Number(w.end)):safeEnd
+     if(!isKm&&/\s/.test(wStr.trim())){
+      const sub=adventSplitWords(wStr,false)
+      const weights=sub.map(t=>Math.max(1,adventSplitGraphemes(t,false).length))
+      const tot=weights.reduce((a,b)=>a+b,0)||1,span=we-ws
+      let acc=0
+      for(let si=0;si<sub.length;si++){
+       const t0=ws+(acc/tot)*span;acc+=weights[si];const t1=ws+(acc/tot)*span
+       cueAtoms.push({word:sub[si],start:t0,end:Math.max(t0+0.02,t1),nlBreak:false})
+      }
+     }else{
+      cueAtoms.push({word:wStr,start:ws,end:we,nlBreak:false})
+     }
+    }
+   }
+  }else{
+   if(!rawText)continue
+   const lines=rawText.split(/\r?\n/).map(s=>s.trim()).filter(Boolean)
+   const lineToks=[]
+   for(let li=0;li<lines.length;li++){
+    const lineIsKm=isKm||/[\u1780-\u17FF\u19E0-\u19FF]/.test(lines[li])
+    const toks=adventSplitWords(lines[li],lineIsKm)
+    for(let ti=0;ti<toks.length;ti++){
+     lineToks.push({word:toks[ti],nlBreak:li<lines.length-1&&ti===toks.length-1})
+    }
+   }
+   if(!lineToks.length)continue
+   const weights=lineToks.map(t=>{const cl=t.word.replace(/\s+$/,'');return Math.max(1,adventSplitGraphemes(cl,isKm).length)+(SENTENCE_END_RE.test(cl)?0.4:CLAUSE_BREAK_RE.test(cl)?0.2:0)})
+   const tot=weights.reduce((a,b)=>a+b,0)||1,span=safeEnd-safeStart
+   let acc=0
+   for(let ti=0;ti<lineToks.length;ti++){
+    const t0=safeStart+(acc/tot)*span;acc+=weights[ti];const t1=safeStart+(acc/tot)*span
+    cueAtoms.push({word:lineToks[ti].word,start:t0,end:Math.max(t0+0.02,t1),nlBreak:lineToks[ti].nlBreak})
+   }
+  }
+  const cueWC=cueAtoms.length
+  for(let ai=0;ai<cueWC;ai++){
+   atoms.push({...cueAtoms[ai],cueWC,cueStartBreak:ai===0&&cueWC>=2})
+  }
+ }
+
+ if(!atoms.length){perInput.set(cacheKey,[]);return []}
+ const runs=[]
+ let curRun=[]
+ for(const tok of atoms){
+  if(curRun.length>0){
+   const prev=curRun[curRun.length-1]
+   if((tok.start-prev.end)>=0.30||SENTENCE_END_RE.test(prev.word.trim())||(tok.cueStartBreak&&prev.cueWC>=2)){
+    runs.push(curRun);curRun=[]
+   }
+  }
+  curRun.push(tok)
+ }
+ if(curRun.length>0)runs.push(curRun)
+
+ const out=[]
+ for(const run of runs){
+  const groups=splitRunBalanced(run,prof)
+  for(const grp of groups){
+   const text=adventJoinTokens(grp.map(w=>w.word),isKm).trim()
+   if(!text)continue
+   const start=grp[0].start
+   const end=Math.max(start+0.05,grp[grp.length-1].end)
+   out.push({text,start,end,_timeUnit:'sec',words:grp.map(w=>({word:w.word,start:w.start,end:w.end}))})
+  }
+ }
+ perInput.set(cacheKey,out)
+ return out
 }
 const buffers=new WeakMap()
 function draw(canvas,style,t,lang,adj={},input){
@@ -2509,8 +2782,8 @@ function draw(canvas,style,t,lang,adj={},input){
  if(!target||target.width!==w||target.height!==h){target=create(w,h);buffers.set(canvas,target)}
  if(isNoel){
   const baseCfg=getNoelCfg(style,lang)||{}
-  const effCues=input?.length?input:null
-  if(effCues&&(t<effCues[0].start-.35||t>effCues.at(-1).end+.42))return
+  const effCues=input?.length?normalizeAdventCues(input,{lang,style}):null
+  if(effCues&&(t<effCues[0].start-.38||t>effCues.at(-1).end+.48))return
   NoelType.draw(target,{...baseCfg,language:lang,font:activeFam},t,ov,effCues)
   ctx.save();ctx.setTransform(1,0,0,1,0,0);ctx.translate(w*(.5+ov.dx/100),h*(.5+ov.dy/100));ctx.scale(ov.scale,ov.scale);ctx.drawImage(target,-w/2,-h/2);ctx.restore()
   return
@@ -2522,19 +2795,28 @@ function draw(canvas,style,t,lang,adj={},input){
   wrapTextLoop=true
   t=((t%dur)+dur)%dur
  }
- if(!wrapTextLoop&&effInput?.length&&(t<effInput[0].start-.16||t>effInput.at(-1).end+.15))return
+ const normInput=effInput?.length?normalizeAdventCues(effInput,{lang,style}):null
+ if(!wrapTextLoop&&normInput?.length&&(t<normInput[0].start-.38||t>normInput.at(-1).end+.48))return
  if(style.png){
   let pic=stills.get(id),scale=Math.min(.84*w/pic.width,.85*h/pic.height)
   let g=target.getContext('2d');g.clearRect(0,0,w,h);g.drawImage(pic,(w-pic.width*scale)/2,(h-pic.height*scale)/2,pic.width*scale,pic.height*scale)
  }else {
-  if(effInput?.length)[custom,t]=segment(effInput,key==='C'?tracks[i].vi.length:4,t,key==='C'?tracks[i].previewSec:8)
-  if(key==='B')Ring.draw(target,t,i,lang,0,true,ov)
-  else if(key==='C'){
-   tracks[i].segments=custom||tracks[i][lang].map(fill)
-   Ten.render(target,i,t,5,ov)
-  }else Carol.render(target,t,{lang,sub:Carol.subAt(key==='D'?0:1,i),edge:-1,fx:-1,background:false,adj:ov,...(custom?{cues:custom}:{})})
+  if(normInput?.length){
+   custom=normInput
+   if(key==='B')Ring.draw(target,t,i,lang,0,true,ov,normInput)
+   else if(key==='C'){
+    tracks[i].segments=normInput
+    Ten.render(target,i,t,5,ov,true)
+   }else Carol.render(target,t,{lang,sub:Carol.subAt(key==='D'?0:1,i),edge:-1,fx:-1,background:false,adj:ov,cues:normInput,realTime:true})
+  }else{
+   if(key==='B')Ring.draw(target,t,i,lang,0,true,ov)
+   else if(key==='C'){
+    tracks[i].segments=tracks[i][lang].map(fill)
+    Ten.render(target,i,t,5,ov)
+   }else Carol.render(target,t,{lang,sub:Carol.subAt(key==='D'?0:1,i),edge:-1,fx:-1,background:false,adj:ov})
+  }
  }
  ctx.save();ctx.setTransform(1,0,0,1,0,0);ctx.translate(w*(.5+ov.dx/100),h*(.5+ov.dy/100));ctx.scale(ov.scale,ov.scale);ctx.drawImage(target,-w/2,-h/2);ctx.restore()
 }
-global.Advent={draw,prepare}
+global.Advent={draw,prepare,normalizeAdventCues}
 })(globalThis)

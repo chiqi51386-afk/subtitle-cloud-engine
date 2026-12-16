@@ -446,8 +446,40 @@ function resegmentWordsByStyle(allWords, style, videoW) {
     };
 
     // 标点断句正则与词数限制
-    const maxWordsPerSeg = Math.max(0, parseInt(s.max_words_per_segment, 10) || 0);
+    const isKineticGlowStack = animIn === 'kinetic_glow_stack';
+    const isThreeWordFocusStack = animIn === 'three_word_focus_stack';
+    const isMixedLayout = Boolean(s.mixed_layout && s.mixed_layout !== 'none');
+    const isStructuralStack = isKineticGlowStack || isThreeWordFocusStack || isMixedLayout;
+
+    const _countCsvEntries = (val) => {
+        if (Array.isArray(val)) return val.map(v => String(v || '').trim()).filter(Boolean).length;
+        if (typeof val === 'string') return val.split(',').map(v => v.trim()).filter(Boolean).length;
+        return 0;
+    };
+    const hasMultiLinePhStyle = _countCsvEntries(s.ph_line_colors) >= 2 || _countCsvEntries(s.ph_line_scales) >= 2;
+
+    let maxWordsPerSeg = Math.max(0, parseInt(s.max_words_per_segment, 10) || 0);
     const maxWordsPerLine = Math.max(0, parseInt(s.max_words_per_line, 10) || 0);
+
+    // 保护多词结构化叠排样式（防止窄屏/大字号或未设上限时退化为 1 词碎段）
+    if (isThreeWordFocusStack) {
+        maxWordsPerSeg = 3;
+    } else if (isKineticGlowStack) {
+        const kineticTarget = Math.max(3, Math.min(4, parseInt(s.kinetic_group_words, 10) || 4));
+        if (maxWordsPerSeg < 3 || maxWordsPerSeg > 4) {
+            maxWordsPerSeg = kineticTarget;
+        }
+    } else if (isMixedLayout) {
+        if (maxWordsPerSeg < 3 || maxWordsPerSeg > 5) {
+            maxWordsPerSeg = maxWordsPerSeg > 5 ? 5 : 4;
+        }
+    }
+
+    // 修复三行撞色/重音放大配额冲突（确保第 3 行可正常填充而非被 maxWordsPerSeg=4 截断）
+    if (!isThreeWordFocusStack && maxLines >= 3 && hasMultiLinePhStyle && maxWordsPerLine >= 1) {
+        maxWordsPerSeg = Math.max(maxWordsPerSeg, maxLines * maxWordsPerLine);
+    }
+
     const hardBreakRe = maxWordsPerSeg > 0
         ? /[.!?。！？；;\u17D4\u17D5]+['"\u201D\u2019）)】\]》」]*$/
         : /[.。！？!?；;：:\u17D4\u17D5]+['"\u201D\u2019）)】\]》」]*$|[\"'\u201D\u2019）)】\]》」]$/;
@@ -476,6 +508,7 @@ function resegmentWordsByStyle(allWords, style, videoW) {
         if (nextToken) tokens.push(nextToken);
         if (tokens.length === 0) return true;
         if (maxWordsPerSeg > 0 && tokens.length > maxWordsPerSeg) return false;
+        if (isStructuralStack) return true;
         if (maxWordsPerLine > 0 && tokens.length > maxLines * maxWordsPerLine) return false;
         const sample = tokens.join('');
         const joiner = (lt && typeof lt.getJoiner === 'function') ? lt.getJoiner(sample) : ' ';
@@ -537,6 +570,42 @@ function resegmentWordsByStyle(allWords, style, videoW) {
 
     const packed = packEventWords(currentWords);
     if (packed) events.push(packed);
+
+    // 防 1 词孤儿尾段均衡再分配（同自然句内 4+1 -> 3+2）
+    const hasStrongTerminalPunct = (tok) => {
+        const core = String(tok || '').trim();
+        return Boolean(core && /[.!?。！？；;\u17D4\u17D5]+['"\u201D\u2019）)】\]》」]*$/.test(core) && !isAbbrevToken(core));
+    };
+    for (let i = 1; i < events.length; i++) {
+        const prev = events[i - 1];
+        const curr = events[i];
+        if (!curr || !Array.isArray(curr.words) || curr.words.length !== 1) continue;
+        if (!prev || !Array.isArray(prev.words) || prev.words.length < 3) continue;
+
+        const nextSeg = i + 1 < events.length ? events[i + 1] : null;
+        const pauseAfter = (nextSeg && typeof curr.end === 'number' && typeof nextSeg.start === 'number' && isFinite(curr.end) && isFinite(nextSeg.start))
+            ? (nextSeg.start - curr.end)
+            : 0;
+        const currLastWord = curr.words[curr.words.length - 1]?.word;
+        const isClauseTail = (i === events.length - 1) || hasStrongTerminalPunct(currLastWord) || pauseAfter >= 0.35;
+        if (!isClauseTail) continue;
+
+        const pauseBefore = (typeof prev.end === 'number' && typeof curr.start === 'number' && isFinite(prev.end) && isFinite(curr.start))
+            ? (curr.start - prev.end)
+            : 0;
+        if (pauseBefore >= 0.35) continue;
+
+        const prevLastWord = prev.words[prev.words.length - 1]?.word;
+        if (hasStrongTerminalPunct(prevLastWord)) continue;
+
+        const movedWord = prev.words[prev.words.length - 1];
+        const rebalancedPrev = packEventWords(prev.words.slice(0, -1));
+        const rebalancedCurr = packEventWords([movedWord, ...curr.words]);
+        if (rebalancedPrev && rebalancedCurr) {
+            events[i - 1] = rebalancedPrev;
+            events[i] = rebalancedCurr;
+        }
+    }
 
     return events;
 }

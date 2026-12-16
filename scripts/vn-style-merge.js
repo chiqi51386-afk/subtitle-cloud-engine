@@ -1194,16 +1194,112 @@ export function cleanSubtitleCopyText(raw) {
     .join('\n');
 }
 
+const _GRAPHEME_SEGMENTER = (typeof Intl !== 'undefined' && typeof Intl.Segmenter === 'function')
+  ? new Intl.Segmenter('und', { granularity: 'grapheme' })
+  : null;
+const _KM_WORD_SEGMENTER = (typeof Intl !== 'undefined' && typeof Intl.Segmenter === 'function')
+  ? new Intl.Segmenter('km', { granularity: 'word' })
+  : null;
+
+function roundCueSec(sec) {
+  return Math.round((Number(sec) || 0) * 1000) / 1000;
+}
+
 function countGraphemesApprox(str) {
   const s = String(str || '').trim();
   if (!s) return 0;
-  if (typeof Intl !== 'undefined' && typeof Intl.Segmenter === 'function') {
+  if (_GRAPHEME_SEGMENTER) {
     let n = 0;
-    const seg = new Intl.Segmenter('vi', { granularity: 'grapheme' });
-    for (const _ of seg.segment(s)) n++;
+    for (const _ of _GRAPHEME_SEGMENTER.segment(s)) n++;
     return n;
   }
   return [...s].length;
+}
+
+/**
+ * Splits an overlay cue into word tokens for Vietnamese/Latin or Khmer (`splitKhmerFn` or `Intl.Segmenter`).
+ */
+function splitOverlayCueWords(text, isKm, splitKhmerFn) {
+  const clean = String(text || '').trim();
+  if (!clean) return [];
+  if (isKm) {
+    if (splitKhmerFn) {
+      const out = splitKhmerFn(clean).map((w) => String(w || '').trim()).filter(Boolean);
+      if (out.length) return out;
+    }
+    if (_KM_WORD_SEGMENTER) {
+      const out = [];
+      let pendingPrefix = '';
+      for (const seg of _KM_WORD_SEGMENTER.segment(clean)) {
+        const s = seg.segment;
+        if (!s || /^\s+$/.test(s)) continue;
+        if (!seg.isWordLike && /^[«“‘(\[]+$/.test(s)) {
+          pendingPrefix += s;
+        } else if (!seg.isWordLike && out.length > 0 && !pendingPrefix) {
+          out[out.length - 1] += s;
+        } else {
+          out.push(pendingPrefix + s);
+          pendingPrefix = '';
+        }
+      }
+      if (pendingPrefix) {
+        if (out.length > 0) out[out.length - 1] += pendingPrefix;
+        else out.push(pendingPrefix);
+      }
+      if (out.length) return out;
+    }
+  }
+  return clean.split(/\s+/).filter(Boolean);
+}
+
+/**
+ * Preserves existing `.words` timestamps on a cue or synthesizes grapheme-proportional
+ * `{ word, text, start, end }` entries across `[cue.start, cue.end]` via `Intl.Segmenter`.
+ */
+function extractOrSynthesizeOverlayCueWords(cue, isKm, splitKhmerFn) {
+  const cStart = roundCueSec(Number(cue?.start) || 0);
+  const cEnd = roundCueSec(Math.max(cStart + 0.01, Number(cue?.end) || (cStart + 0.2)));
+  if (Array.isArray(cue?.words) && cue.words.length > 0) {
+    const preserved = [];
+    for (const w of cue.words) {
+      if (!w) continue;
+      const wText = cleanSubtitleCopyText(String(w.word ?? w.text ?? '')).trim();
+      if (!wText) continue;
+      const ws = Number.isFinite(Number(w.start)) ? roundCueSec(Number(w.start)) : cStart;
+      const weRaw = Number.isFinite(Number(w.end)) ? roundCueSec(Number(w.end)) : cEnd;
+      const we = weRaw > ws ? weRaw : roundCueSec(Math.max(ws + 0.01, cEnd > ws ? cEnd : ws + 0.01));
+      preserved.push({ word: wText, text: wText, start: ws, end: we });
+    }
+    if (preserved.length > 0) return preserved;
+  }
+
+  const cueText = String(cue?.text || '').trim();
+  const tokens = splitOverlayCueWords(cueText, isKm, splitKhmerFn);
+  if (!tokens.length) return [];
+  if (tokens.length === 1) {
+    return [{ word: tokens[0], text: tokens[0], start: cStart, end: cEnd }];
+  }
+
+  const weights = tokens.map((tok) => Math.max(1, countGraphemesApprox(tok)));
+  const totalWeight = weights.reduce((acc, w) => acc + w, 0);
+  const dur = Math.max(0.01, cEnd - cStart);
+  const out = [];
+  let accWeight = 0;
+  let prevEnd = cStart;
+  for (let i = 0; i < tokens.length; i++) {
+    const wText = tokens[i];
+    const nextWeight = accWeight + weights[i];
+    const rawS = cStart + dur * (accWeight / totalWeight);
+    const rawE = (i === tokens.length - 1) ? cEnd : (cStart + dur * (nextWeight / totalWeight));
+    const wStart = i === 0 ? cStart : Math.min(cEnd, Math.max(prevEnd, roundCueSec(rawS)));
+    const wEnd = i === tokens.length - 1
+      ? roundCueSec(Math.max(wStart + 0.001, cEnd))
+      : Math.min(cEnd, Math.max(wStart + 0.001, roundCueSec(rawE)));
+    out.push({ word: wText, text: wText, start: wStart, end: wEnd });
+    accWeight = nextWeight;
+    prevEnd = wEnd;
+  }
+  return out;
 }
 
 /**
@@ -1346,57 +1442,76 @@ export function autoHealSrtCues(rawCues, opts = {}) {
     cues = nonSpace.map(({ _leadSp, _trailSp, _isSpaceCue, ...rest }) => rest);
   }
 
-  // Step 3: For `O-*` Scrolling Overlays, aggregate word-level cues into natural phrase/sentence lines!
-  // (`O-*` joins `cues.map(c => c.text).join('\n')`, so 1-word-per-cue would otherwise produce a 1-word-per-line vertical waterfall!)
-  if (targetKind === 'overlay' && cues.length >= 5) {
+  // Step 3: For `O-*` Scrolling Overlays, aggregate word-level cues into natural phrase/sentence lines
+  // while preserving/synthesizing per-word `{ word, text, start, end }` timestamps on every cue!
+  if (targetKind === 'overlay') {
     const sampleJoined = cues.map((c) => c.text).join('');
     const isKm = KHMER_SCRIPT_RE.test(sampleJoined);
-    let singleWordCnt = 0;
-    for (const c of cues) {
-      const wc = isKm
-        ? (splitKhmerFn ? splitKhmerFn(c.text).length : (countGraphemesApprox(c.text) <= 7 ? 1 : 3))
-        : c.text.split(/\s+/).filter(Boolean).length;
-      if (wc <= 2 && !/\n/.test(c.text)) singleWordCnt++;
-    }
-    if ((singleWordCnt / cues.length) >= 0.72) {
-      const joiner = isKm ? '' : ' ';
-      const targetMaxUnits = isKm ? 26 : 8; // ~26 Khmer graphemes or ~8 Vietnamese words per scroll line
-      const sentences = [];
-      let curTokens = [];
-      let curUnits = 0;
-      let sStart = 0;
-      let sEnd = 0;
-      const flushSentence = () => {
-        if (!curTokens.length) return;
-        const lineText = curTokens.join(joiner).trim();
-        if (lineText) {
-          sentences.push({
-            start: Math.round(sStart * 1000) / 1000,
-            end: Math.round(Math.max(sStart + 0.08, sEnd) * 1000) / 1000,
-            text: lineText,
-            _timeUnit: 'sec',
-          });
-        }
-        curTokens = [];
-        curUnits = 0;
-      };
+    if (cues.length >= 5) {
+      let singleWordCnt = 0;
       for (const c of cues) {
-        const gap = curTokens.length > 0 ? (c.start - sEnd) : 0;
-        const unitCost = isKm ? countGraphemesApprox(c.text) : c.text.split(/\s+/).filter(Boolean).length;
-        if (curTokens.length > 0 && (gap >= 0.34 || (curUnits + unitCost) > targetMaxUnits)) {
-          flushSentence();
-        }
-        if (!curTokens.length) sStart = c.start;
-        curTokens.push(c.text.trim());
-        curUnits += unitCost;
-        sEnd = c.end;
-        if (/[.!?;:។៕]$/.test(c.text.trim()) || (curUnits >= (isKm ? 18 : 6) && /[,،]$/.test(c.text.trim()))) {
-          flushSentence();
-        }
+        const wc = isKm
+          ? (splitKhmerFn ? splitKhmerFn(c.text).length : (countGraphemesApprox(c.text) <= 7 ? 1 : 3))
+          : c.text.split(/\s+/).filter(Boolean).length;
+        if (wc <= 2 && !/\n/.test(c.text)) singleWordCnt++;
       }
-      flushSentence();
-      if (sentences.length) return sentences;
+      if ((singleWordCnt / cues.length) >= 0.72) {
+        const joiner = isKm ? '' : ' ';
+        const targetMaxUnits = isKm ? 26 : 8; // ~26 Khmer graphemes or ~8 Vietnamese words per scroll line
+        const sentences = [];
+        let curTokens = [];
+        let curWords = [];
+        let curUnits = 0;
+        let sStart = 0;
+        let sEnd = 0;
+        const flushSentence = () => {
+          if (!curTokens.length) return;
+          const lineText = curTokens.join(joiner).trim();
+          if (lineText) {
+            sentences.push({
+              start: roundCueSec(sStart),
+              end: roundCueSec(Math.max(sStart + 0.08, sEnd)),
+              text: lineText,
+              words: curWords,
+              _timeUnit: 'sec',
+            });
+          }
+          curTokens = [];
+          curWords = [];
+          curUnits = 0;
+        };
+        for (const c of cues) {
+          const gap = curTokens.length > 0 ? (c.start - sEnd) : 0;
+          const trimmed = c.text.trim();
+          const unitCost = isKm ? countGraphemesApprox(c.text) : trimmed.split(/\s+/).filter(Boolean).length;
+          if (curTokens.length > 0 && (gap >= 0.34 || (curUnits + unitCost) > targetMaxUnits)) {
+            flushSentence();
+          }
+          if (!curTokens.length) sStart = c.start;
+          curTokens.push(trimmed);
+          const cueIsKm = isKm || KHMER_SCRIPT_RE.test(trimmed);
+          const cueWords = extractOrSynthesizeOverlayCueWords(c, cueIsKm, splitKhmerFn);
+          for (const wObj of cueWords) {
+            curWords.push(wObj);
+          }
+          curUnits += unitCost;
+          sEnd = c.end;
+          if (/[.!?;:។៕]$/.test(trimmed) || (curUnits >= (isKm ? 18 : 6) && /[,،]$/.test(trimmed))) {
+            flushSentence();
+          }
+        }
+        flushSentence();
+        if (sentences.length) return sentences;
+      }
     }
+
+    return cues.map((c) => {
+      const cueIsKm = isKm || KHMER_SCRIPT_RE.test(c.text);
+      return {
+        ...c,
+        words: extractOrSynthesizeOverlayCueWords(c, cueIsKm, splitKhmerFn),
+      };
+    });
   }
 
   return cues;

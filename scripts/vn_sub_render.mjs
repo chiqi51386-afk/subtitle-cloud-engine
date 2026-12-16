@@ -602,17 +602,26 @@ async function loadSharedModules(baseUrl, forceRefresh = false, token = '') {
   return { styleMergeMod, vfrTimelineMod, mergePath, vfrPath };
 }
 
-async function resolveAdventPlayerPath(baseUrl, token = '') {
+async function resolveAdventPlayerPath(baseUrl, forceRefreshOrToken = false, token = '', forceRefreshFlag = false) {
+  const forceRefresh = typeof forceRefreshOrToken === 'boolean'
+    ? forceRefreshOrToken
+    : Boolean(forceRefreshFlag);
+  const effToken = typeof forceRefreshOrToken === 'string'
+    ? forceRefreshOrToken
+    : (token || '');
   const localPath = path.join(__dirname, 'advent', 'player.js');
   if (fs.existsSync(localPath)) return localPath;
   const cachedPath = path.join(CACHE_ROOT, 'advent', 'player.js');
+  const url = forceRefresh
+    ? `${baseUrl}/advent/player.js?_t=${Date.now()}`
+    : `${baseUrl}/advent/player.js`;
   await ensureCachedFile(
-    `${baseUrl}/advent/player.js`,
+    url,
     cachedPath,
-    false,
+    forceRefresh,
     [],
     6000,
-    token
+    effToken
   );
   return cachedPath;
 }
@@ -739,38 +748,10 @@ function runVmFileCached(absPath, vmFilename) {
   return script.runInThisContext();
 }
 
-function selectKernelFilesForItem(item) {
-  if (item?.style?.engine === 'advent-1') {
-    return ['reels-locale-text.js'];
-  }
-  const s = item?.style || {};
-  const raw = s.raw_style_params || {};
-  const hasLayers = Array.isArray(s.layers) && s.layers.length > 0;
-  if (item?.kind === 'overlay' || hasLayers) {
-    const needSpec = Boolean(
-      raw.spectrum_enabled ||
-      s.effects?.spectrum_bars ||
-      (s.layers || []).some((l) => l && (l.type === 'spectrum' || l.spectrum_enabled))
-    );
-    return needSpec ? KERNEL_FILES : KERNEL_FILES.filter((f) => f !== 'reels-audio-spectrum.js');
-  }
-  const files = [
-    'reels-locale-text.js',
-    'reels-text-direction.js',
-    'reels-rich-text.js',
-    'reels-anim-engine.js',
-    'reels-style-engine.js',
-    'reels-canvas-renderer.js',
-    'reels-subtitle-processor.js',
-    'reels-ae-typography.js',
-  ];
-  if (raw.fullpage_typewriter_cursor || raw.box_brush_style || s.sticker) {
-    files.push('reels-overlay.js');
-  }
-  if (raw.spectrum_enabled || s.effects?.spectrum_bars) {
-    files.push('reels-audio-spectrum.js');
-  }
-  return files;
+function selectKernelFilesForItem(_item) {
+  // Always mount all 11 kernel modules unconditionally (V8 bytecode cache <3ms)
+  // so headless Skia has 100% identical globals to browser vk-kernel.bundle.min.js.
+  return KERNEL_FILES.slice();
 }
 
 function mountVideoKitKernelInProcess(napi, kernelDir, kernelFiles = KERNEL_FILES) {
@@ -1126,11 +1107,14 @@ function parseSrtToRawCues(srtText) {
 const IGNORED_FONT_NAMES = new Set(['asset', 'sans-serif', 'serif', 'monospace', 'system-ui', 'arial', 'helvetica', 'times new roman']);
 const EMOJI_SYMBOL_RE = /[\p{Extended_Pictographic}\u2600-\u27BF\uFE0F]/u;
 
-function detectNeedsEmojiFallback({ overrideText = '', srtText = '', item = null } = {}) {
+function detectNeedsEmojiFallback({ overrideText = '', srtText = '', item = null, vStyle = null } = {}) {
   if (overrideText && EMOJI_SYMBOL_RE.test(overrideText)) return true;
   if (srtText && EMOJI_SYMBOL_RE.test(srtText)) return true;
+  if (vStyle && vStyle.subtitle_phrase_emoji_mode === 'auto') return true;
+  if (item?.adjustments?.subtitle_phrase_emoji_mode === 'auto') return true;
   const s = item?.style;
   if (s && typeof s === 'object') {
+    if (s.subtitle_phrase_emoji_mode === 'auto' || s.raw_style_params?.subtitle_phrase_emoji_mode === 'auto') return true;
     if (typeof s.sample_text_vi === 'string' && EMOJI_SYMBOL_RE.test(s.sample_text_vi)) return true;
     if (typeof s.sample_text_km === 'string' && EMOJI_SYMBOL_RE.test(s.sample_text_km)) return true;
     if (Array.isArray(s.layers)) {
@@ -1649,6 +1633,7 @@ function createFrameRendererContext({
   taskOverlays,
   middleOvs,
   regularOvs,
+  overlayCues = [],
   W,
   H,
   designW,
@@ -1658,6 +1643,8 @@ function createFrameRendererContext({
   bandH,
   renderOnFullCanvas,
   hasPersistentBgEffects,
+  hasPersistentBackdrop = false,
+  isContinuousScroll = false,
   usePremultipliedData,
   outputDuration,
   isStaticOverlay,
@@ -1740,63 +1727,82 @@ function createFrameRendererContext({
         activeSeg = activeSegIdx >= 0 ? segments[activeSegIdx] : null;
       }
 
-      if (!activeSeg && (vStyle.scrolling_mode || vStyle.fullpage_typewriter || vStyle.anim_in_type === 'rolling_rainbow_karaoke' || vStyle.anim_in_type === 'rolling_quill_karaoke') && segments.length > 0) {
-        let bestIdx = 0;
+      const isContinuousScrollMode = Boolean(
+        isContinuousScroll ||
+        (vStyle && (
+          vStyle.scrolling_mode ||
+          vStyle.fullpage_typewriter ||
+          vStyle.anim_in_type === 'rolling_rainbow_karaoke' ||
+          vStyle.anim_in_type === 'rolling_quill_karaoke' ||
+          vStyle.anim_in_type === 'rolling_word_escalator'
+        ))
+      );
+
+      let inSpeechContext = Boolean(activeSeg);
+      if (!activeSeg && segments.length > 0) {
+        let prevIdx = -1;
         for (let si = 0; si < segments.length; si++) {
-          if ((segments[si].start || 0) <= t) bestIdx = si;
+          if ((Number(segments[si].start) || 0) <= t) prevIdx = si;
         }
-        activeSegIdx = bestIdx;
-        activeSeg = segments[bestIdx];
+        const firstStart = Number(segments[0].start) || 0;
+        let lastEnd = 0;
+        for (const seg of segments) {
+          const se = Number(seg.end) || 0;
+          if (se > lastEnd) lastEnd = se;
+        }
+        if (prevIdx < 0) {
+          inSpeechContext = !(firstStart > 0.45 && t < firstStart - 0.35);
+        } else if (prevIdx >= segments.length - 1) {
+          inSpeechContext = t <= lastEnd + 0.56;
+        } else {
+          const prevEnd = Number(segments[prevIdx].end) || 0;
+          const nextStart = Number(segments[prevIdx + 1].start) || 0;
+          const gapDur = nextStart - prevEnd;
+          inSpeechContext = !(gapDur > 1.5 && t > prevEnd + 0.35 && t < nextStart - 0.15);
+        }
+
+        if (isContinuousScrollMode && inSpeechContext) {
+          activeSegIdx = prevIdx >= 0 ? prevIdx : 0;
+          activeSeg = segments[activeSegIdx];
+        }
       }
 
-      if (allowCache && !activeSeg && !hasPersistentBgEffects) {
+      const hasBackdropNow = Boolean(
+        hasPersistentBackdrop && (
+          (vStyle?.global_mask_enabled && Number(vStyle.global_mask_opacity ?? 0.5) > 0.005) ||
+          vStyle?.ambient_lighting_enabled ||
+          (vStyle?.anim_in_type === 'kinetic_glow_stack' && inSpeechContext)
+        )
+      );
+
+      if (allowCache && !activeSeg && !hasBackdropNow) {
         return { empty: true, reused: false, buf: null };
       }
 
-      if (allowCache && activeSeg && !isTimeVaryingAnim) {
-        const segStart = Number(activeSeg.start) || 0;
-        const segEnd = Number(activeSeg.end) || 0;
-        const inSteady = (steadyInDur <= 0 || t >= segStart + steadyInDur + 0.05)
-          && (steadyOutDur <= 0 || t <= segEnd - steadyOutDur - 0.05);
-        if (inSteady) {
-          const wordsInfo = activeSeg.words || [];
-          const segWords = wordsInfo.length > 0
-            ? wordsInfo
-            : String(activeSeg.edited_text || activeSeg.text || '').split(/\s+/).filter(Boolean);
-          const totalW = Math.max(1, segWords.length);
-          const segDur = Math.max(0.001, segEnd - segStart);
-          let activeSpokenIdx = -1;
-          let spokenCount = 0;
-          for (let wi = 0; wi < totalW; wi++) {
-            const wInfo = wi < wordsInfo.length ? wordsInfo[wi] : null;
-            const ws = (wInfo && Number.isFinite(Number(wInfo.start))) ? Number(wInfo.start) : (segStart + segDur * (wi / totalW));
-            const we = (wInfo && Number.isFinite(Number(wInfo.end))) ? Number(wInfo.end) : (segStart + segDur * ((wi + 1) / totalW));
-            if (t >= ws - 1e-6) spokenCount++;
-            if (activeSpokenIdx < 0 && t >= ws && (wi === totalW - 1 ? t <= we : t < we)) {
-              activeSpokenIdx = wi;
-            }
-          }
-          if (activeSpokenIdx < 0) {
-            for (let wi = totalW - 1; wi >= 0; wi--) {
-              const wInfo = wi < wordsInfo.length ? wordsInfo[wi] : null;
-              const ws = (wInfo && Number.isFinite(Number(wInfo.start))) ? Number(wInfo.start) : (segStart + segDur * (wi / totalW));
-              if (t >= ws - 1e-6) { activeSpokenIdx = wi; break; }
-            }
-            if (activeSpokenIdx < 0) activeSpokenIdx = 0;
-          }
-          let dynBoxSettled = true;
-          if (vStyle.dyn_box_anim && activeSpokenIdx >= 0) {
-            const wInfo = activeSpokenIdx < wordsInfo.length ? wordsInfo[activeSpokenIdx] : null;
-            const activeWs = (wInfo && Number.isFinite(Number(wInfo.start))) ? Number(wInfo.start) : (segStart + segDur * (activeSpokenIdx / totalW));
-            const dbDur = Number(vStyle.dyn_box_anim_duration) || 0.15;
-            if (t < activeWs + dbDur + 0.03) dynBoxSettled = false;
-          }
-          if (dynBoxSettled) {
-            frameStateKey = `sub|${activeSegIdx}|${activeSpokenIdx}|${spokenCount}`;
-            const cachedBuf = lruGet(frameStateKey);
-            if (cachedBuf) return { empty: false, reused: true, buf: cachedBuf };
-          }
-        }
+      const isStrictlyStaticSubtitle = Boolean(
+        vStyle &&
+        (!vStyle.anim_in_type || vStyle.anim_in_type === 'none') &&
+        (!vStyle.anim_out_type || vStyle.anim_out_type === 'none') &&
+        !vStyle.karaoke_highlight &&
+        !vStyle.highlight_enabled &&
+        !vStyle.dynamic_box &&
+        !vStyle.dyn_box_anim &&
+        !vStyle.subtitle_cursor_enabled &&
+        !vStyle.sentence_faith_icons_enabled &&
+        !vStyle.ph_halo_mask_enabled &&
+        !vStyle.scrolling_mode &&
+        !vStyle.fullpage_typewriter &&
+        (!vStyle.mixed_layout || vStyle.mixed_layout === 'none') &&
+        vStyle.subtitle_phrase_emoji_mode !== 'auto' &&
+        !isTimeVaryingAnim &&
+        !activeSeg?.style_override &&
+        !activeSeg?.subtitle_style
+      );
+
+      if (allowCache && activeSeg && isStrictlyStaticSubtitle) {
+        frameStateKey = `sub_static|${activeSegIdx}`;
+        const cachedBuf = lruGet(frameStateKey);
+        if (cachedBuf) return { empty: false, reused: true, buf: cachedBuf };
       }
 
       const prevCanvas = renderer.canvas;
@@ -1818,50 +1824,103 @@ function createFrameRendererContext({
       }
 
       renderer.renderAmbientLightingBase?.(vStyle, designW, designH);
-      const hasKinetic = vStyle.anim_in_type === 'kinetic_glow_stack' && typeof renderer.renderKineticGlowBackdrop === 'function';
+      const hasKinetic = vStyle.anim_in_type === 'kinetic_glow_stack'
+        && typeof renderer.renderKineticGlowBackdrop === 'function'
+        && inSpeechContext;
       if (hasKinetic) renderer.renderKineticGlowBackdrop(vStyle, designW, designH);
       if (activeSeg) renderer.renderSubtitle(vStyle, activeSeg, t, designW, designH, false, hasKinetic);
       curCtx.restore();
       renderer.canvas = prevCanvas;
       renderer.ctx = prevCtx;
     } else {
-      if (allowCache && isStaticOverlay) {
-        const activeMask = [];
-        for (let gi = 0; gi < middleOvs.length; gi++) {
-          const ov = middleOvs[gi];
-          const vis = t >= parseFloat(ov.start || 0) && (ov.type === 'scroll' || t <= parseFloat(ov.end || 9999));
-          activeMask.push(vis ? `m${gi}` : '');
+      let cueWindowAlpha = 1;
+      if (Array.isArray(overlayCues) && overlayCues.length > 0) {
+        const firstStart = Number(overlayCues[0]?.start) || 0;
+        let lastEnd = 0;
+        for (const c of overlayCues) {
+          const ce = Number(c?.end) || 0;
+          if (ce > lastEnd) lastEnd = ce;
         }
-        for (let gi = 0; gi < regularOvs.length; gi++) {
-          const ov = regularOvs[gi];
-          const vis = t >= parseFloat(ov.start || 0) && (ov.type === 'scroll' || t <= parseFloat(ov.end || 9999));
-          activeMask.push(vis ? `r${gi}` : '');
+        const smooth01 = (u) => {
+          const c = Math.max(0, Math.min(1, u));
+          return c * c * (3 - 2 * c);
+        };
+        if (firstStart > 0.45) {
+          const introHideEnd = firstStart - 0.35;
+          if (t <= introHideEnd) {
+            cueWindowAlpha = 0;
+          } else if (t < firstStart) {
+            cueWindowAlpha *= smooth01((t - introHideEnd) / 0.35);
+          }
         }
-        frameStateKey = `ov_static|${activeMask.join(',')}`;
-        const cachedBuf = lruGet(frameStateKey);
-        if (cachedBuf) return { empty: false, reused: true, buf: cachedBuf };
-      }
-
-      curCtx.setTransform(1, 0, 0, 1, 0, 0);
-      curCtx.clearRect(0, 0, W, curBandH);
-      curCtx.save();
-      if (curBandY !== 0) curCtx.translate(0, -curBandY);
-      if (needScale) curCtx.scale(W / designW, H / designH);
-
-      for (const group of [middleOvs, regularOvs]) {
-        for (const ov of group) {
-          ov._allOverlays = taskOverlays;
-          const ovStart = parseFloat(ov.start || 0);
-          const ovEnd = parseFloat(ov.end || 9999);
-          if (t >= ovStart && (ov.type === 'scroll' || t <= ovEnd)) {
-            ov._selected = false;
-            ov._exporting = true;
-            ov._exportDuration = outputDuration;
-            globalThis.ReelsOverlay.drawOverlay(curCtx, ov, t, designW, designH);
+        if (lastEnd > 0) {
+          const outroFadeStart = lastEnd + 0.45;
+          const outroFadeDur = 0.35;
+          if (t >= outroFadeStart + outroFadeDur) {
+            cueWindowAlpha = 0;
+          } else if (t > outroFadeStart) {
+            cueWindowAlpha *= (1 - smooth01((t - outroFadeStart) / outroFadeDur));
           }
         }
       }
-      curCtx.restore();
+
+      if (cueWindowAlpha <= 0.002) {
+        if (allowCache) {
+          return { empty: true, reused: false, buf: null };
+        }
+        curCtx.setTransform(1, 0, 0, 1, 0, 0);
+        curCtx.clearRect(0, 0, W, curBandH);
+      } else {
+        if (allowCache && isStaticOverlay && cueWindowAlpha >= 0.999) {
+          const activeMask = [];
+          for (let gi = 0; gi < middleOvs.length; gi++) {
+            const ov = middleOvs[gi];
+            const vis = t >= parseFloat(ov.start || 0) && (ov.type === 'scroll' || t <= parseFloat(ov.end || 9999));
+            activeMask.push(vis ? `m${gi}` : '');
+          }
+          for (let gi = 0; gi < regularOvs.length; gi++) {
+            const ov = regularOvs[gi];
+            const vis = t >= parseFloat(ov.start || 0) && (ov.type === 'scroll' || t <= parseFloat(ov.end || 9999));
+            activeMask.push(vis ? `r${gi}` : '');
+          }
+          frameStateKey = `ov_static|${activeMask.join(',')}`;
+          const cachedBuf = lruGet(frameStateKey);
+          if (cachedBuf) return { empty: false, reused: true, buf: cachedBuf };
+        }
+
+        curCtx.setTransform(1, 0, 0, 1, 0, 0);
+        curCtx.clearRect(0, 0, W, curBandH);
+        curCtx.save();
+        if (curBandY !== 0) curCtx.translate(0, -curBandY);
+        if (needScale) curCtx.scale(W / designW, H / designH);
+
+        for (const group of [middleOvs, regularOvs]) {
+          for (const ov of group) {
+            ov._allOverlays = taskOverlays;
+            const ovStart = parseFloat(ov.start || 0);
+            const ovEnd = parseFloat(ov.end || 9999);
+            if (t >= ovStart && (ov.type === 'scroll' || t <= ovEnd)) {
+              ov._selected = false;
+              ov._exporting = true;
+              ov._exportDuration = outputDuration;
+              if (cueWindowAlpha < 0.999) {
+                const origOpacity = ov.opacity;
+                const rawOp = Number.isFinite(parseFloat(origOpacity)) ? parseFloat(origOpacity) : 255;
+                const baseOp01 = (rawOp <= 1.0 && rawOp >= 0) ? rawOp : rawOp / 255;
+                ov.opacity = Math.max(0, Math.min(1, baseOp01 * cueWindowAlpha));
+                try {
+                  globalThis.ReelsOverlay.drawOverlay(curCtx, ov, t, designW, designH);
+                } finally {
+                  ov.opacity = origOpacity;
+                }
+              } else {
+                globalThis.ReelsOverlay.drawOverlay(curCtx, ov, t, designW, designH);
+              }
+            }
+          }
+        }
+        curCtx.restore();
+      }
     }
 
     if (forceFullCanvas) {
@@ -2383,6 +2442,7 @@ async function workerMain() {
       taskOverlays: d.taskOverlays,
       middleOvs: workerMiddleOvs,
       regularOvs: workerRegularOvs,
+      overlayCues: d.overlayCues,
       W: d.W,
       H: d.H,
       designW: d.designW,
@@ -2392,6 +2452,8 @@ async function workerMain() {
       bandH: d.bandH,
       renderOnFullCanvas: d.renderOnFullCanvas,
       hasPersistentBgEffects: d.hasPersistentBgEffects,
+      hasPersistentBackdrop: d.hasPersistentBackdrop,
+      isContinuousScroll: d.isContinuousScroll,
       usePremultipliedData: d.usePremultipliedData,
       outputDuration: d.outputDuration,
       isStaticOverlay: d.isStaticOverlay,
@@ -2641,8 +2703,16 @@ async function executeRenderJob(args, daemonCtx = null) {
     }
   }
 
+  let vStyle = null;
+  if (!useAdvent && item.kind !== 'overlay') {
+    const effStyle = buildEffectiveSubtitleStyle(item, styleMergeMod.mergeSubtitleStyleWithOverrides);
+    vStyle = typeof globalThis.getWritingVisualStyle === 'function'
+      ? globalThis.getWritingVisualStyle(effStyle)
+      : effStyle;
+  }
+
   const srtText = (args.srt && fs.existsSync(args.srt)) ? fs.readFileSync(args.srt, 'utf8') : '';
-  const needsEmojiFallback = detectNeedsEmojiFallback({ overrideText, srtText, item });
+  const needsEmojiFallback = detectNeedsEmojiFallback({ overrideText, srtText, item, vStyle });
 
   const [registeredFontsList, extraElements, resolvedAdventPath] = await Promise.all([
     ensureAndRegisterItemFonts(napi.GlobalFonts, args.baseUrl, item, styleMergeMod.classifyFontFileVariant, isolatedFontMap, isKm, {
@@ -2651,7 +2721,7 @@ async function executeRenderJob(args, daemonCtx = null) {
       daemonCtx,
     }),
     args.elements ? resolveExtraElements(args.baseUrl, args.elements, W, H, isKm, args.token) : Promise.resolve([]),
-    useAdvent ? resolveAdventPlayerPath(args.baseUrl, args.token) : Promise.resolve(''),
+    useAdvent ? resolveAdventPlayerPath(args.baseUrl, Boolean(kernelInfo && kernelInfo.needRefresh), args.token) : Promise.resolve(''),
   ]);
 
   const designW = 1080;
@@ -2667,7 +2737,6 @@ async function executeRenderJob(args, daemonCtx = null) {
     ? new globalThis.ReelsCanvasRenderer(canvasFull)
     : null;
 
-  let vStyle = null;
   let segments = [];
   let fullScript = '';
   let taskOverlays = [];
@@ -2690,7 +2759,7 @@ async function executeRenderJob(args, daemonCtx = null) {
   if (useAdvent) {
     adventLang = isKm ? 'km' : (item.style.language || 'vi');
     globalThis.adventHost = createAdventHostForRuntime(napi, args.baseUrl, isolatedFontMap, false, args.token, daemonCtx);
-    if (!daemonCtx?.adventPreparedPath || daemonCtx.adventPreparedPath !== adventPlayerPath || !globalThis.Advent) {
+    if (kernelInfo?.needRefresh || !daemonCtx?.adventPreparedPath || daemonCtx.adventPreparedPath !== adventPlayerPath || !globalThis.Advent) {
       if (!tryRunVmCacheHit(adventPlayerPath, 'advent/player.js')) {
         const adventCode = fs.readFileSync(adventPlayerPath, 'utf8');
         vm.runInThisContext(adventCode, { filename: 'advent/player.js' });
@@ -2765,10 +2834,12 @@ async function executeRenderJob(args, daemonCtx = null) {
     middleOvs = sorted.filter((ov) => ov.type === 'decor');
     regularOvs = sorted.filter((ov) => ov.type !== 'decor');
   } else {
-    const effStyle = buildEffectiveSubtitleStyle(item, styleMergeMod.mergeSubtitleStyleWithOverrides);
-    vStyle = typeof globalThis.getWritingVisualStyle === 'function'
-      ? globalThis.getWritingVisualStyle(effStyle)
-      : effStyle;
+    if (!vStyle) {
+      const effStyle = buildEffectiveSubtitleStyle(item, styleMergeMod.mergeSubtitleStyleWithOverrides);
+      vStyle = typeof globalThis.getWritingVisualStyle === 'function'
+        ? globalThis.getWritingVisualStyle(effStyle)
+        : effStyle;
+    }
     await fullRenderer.prepareWritingCursorImage(vStyle);
 
     let rawCues = [];
@@ -2817,17 +2888,35 @@ async function executeRenderJob(args, daemonCtx = null) {
     fullRenderer.setContextSegments(segments, fullScript);
   }
 
-  const hasPersistentBgEffects = Boolean(
+  const aeScrollSet = styleMergeMod?.AE_SCROLL_MODES;
+  const isAeScrollStyle = Boolean(
+    vStyle && aeScrollSet && (
+      aeScrollSet.has(String(vStyle.anim_in_type || '').trim()) ||
+      aeScrollSet.has(String(vStyle.ae_scroll_mode || '').trim()) ||
+      aeScrollSet.has(String(vStyle.scroll_anim || '').trim())
+    )
+  );
+  const isContinuousScroll = Boolean(
     vStyle && (
-      (vStyle.global_mask_enabled && Number(vStyle.global_mask_opacity ?? 0.5) > 0.005) ||
-      vStyle.ambient_lighting_enabled ||
-      vStyle.ambient_glow_enabled ||
       vStyle.scrolling_mode ||
       vStyle.fullpage_typewriter ||
       vStyle.anim_in_type === 'rolling_rainbow_karaoke' ||
       vStyle.anim_in_type === 'rolling_quill_karaoke' ||
+      vStyle.anim_in_type === 'rolling_word_escalator' ||
+      isAeScrollStyle
+    )
+  );
+  const hasPersistentBackdrop = Boolean(
+    vStyle && (
+      (vStyle.global_mask_enabled && Number(vStyle.global_mask_opacity ?? 0.5) > 0.005) ||
+      vStyle.ambient_lighting_enabled ||
       vStyle.anim_in_type === 'kinetic_glow_stack'
     )
+  );
+  const hasPersistentBgEffects = Boolean(
+    hasPersistentBackdrop ||
+    vStyle?.ambient_glow_enabled ||
+    isContinuousScroll
   );
   const hasSoftCloudOverlay = !useAdvent && item.kind === 'overlay' && taskOverlays.some(
     (ov) => ov && !ov.disabled && (ov.scroll_body_bg_mode === 'soft-cloud' || ov.bg_style === 'soft-cloud')
@@ -2866,6 +2955,8 @@ async function executeRenderJob(args, daemonCtx = null) {
       animInType === 'kinetic_glow_stack' ||
       animInType === 'rolling_rainbow_karaoke' ||
       animInType === 'rolling_quill_karaoke' ||
+      animInType === 'rolling_word_escalator' ||
+      isAeScrollStyle ||
       animInType === 'three_word_focus_stack' ||
       animInType === 'word_pop_random' ||
       animInType === 'word_pop_random_pulse' ||
@@ -2893,8 +2984,9 @@ async function executeRenderJob(args, daemonCtx = null) {
   if (isProbeMode) {
     const probeCtx = createFrameRendererContext({
       napi, item, useAdvent, adventLang, adventAdj, adventInput, vStyle, segments,
-      taskOverlays, middleOvs, regularOvs, W, H, designW, designH, needScale,
+      taskOverlays, middleOvs, regularOvs, overlayCues, W, H, designW, designH, needScale,
       bandY: 0, bandH: H, renderOnFullCanvas: true, hasPersistentBgEffects,
+      hasPersistentBackdrop, isContinuousScroll,
       usePremultipliedData: false, outputDuration, isStaticOverlay, isTimeVaryingAnim,
       steadyInDur, steadyOutDur, canvasFull, targetCanvas: canvasFull,
       targetCtx: fullCtx, renderer: fullRenderer,
@@ -2912,8 +3004,9 @@ async function executeRenderJob(args, daemonCtx = null) {
   // 2ms Pre-Sampled Universal Tight Y-Band ROI Cropping
   const preSampleCtx = createFrameRendererContext({
     napi, item, useAdvent, adventLang, adventAdj, adventInput, vStyle, segments,
-    taskOverlays, middleOvs, regularOvs, W, H, designW, designH, needScale,
+    taskOverlays, middleOvs, regularOvs, overlayCues, W, H, designW, designH, needScale,
     bandY: 0, bandH: H, renderOnFullCanvas: true, hasPersistentBgEffects,
+    hasPersistentBackdrop, isContinuousScroll,
     usePremultipliedData, outputDuration, isStaticOverlay, isTimeVaryingAnim,
     steadyInDur, steadyOutDur, canvasFull, targetCanvas: canvasFull,
     targetCtx: fullCtx, renderer: fullRenderer,
@@ -2985,8 +3078,8 @@ async function executeRenderJob(args, daemonCtx = null) {
   const needsTimeVarying = useAdvent
     ? !item.style?.png
     : (item.kind === 'overlay'
-      ? !isStaticOverlay
-      : (isTimeVaryingAnim || vStyle?.karaoke_highlight !== false || steadyInDur > 0 || steadyOutDur > 0));
+      ? (!isStaticOverlay || overlayCues.length > 0)
+      : (isTimeVaryingAnim || Boolean(vStyle?.karaoke_highlight) || Boolean(vStyle?.highlight_enabled) || Boolean(vStyle?.dynamic_box) || Boolean(vStyle?.subtitle_cursor_enabled) || Boolean(vStyle?.sentence_faith_icons_enabled) || Boolean(vStyle?.ph_halo_mask_enabled) || vStyle?.subtitle_phrase_emoji_mode === 'auto' || steadyInDur > 0 || steadyOutDur > 0));
 
   let numWorkers = 1;
   const workersFlag = String(args.workers || 'auto').trim().toLowerCase();
@@ -3060,6 +3153,8 @@ async function executeRenderJob(args, daemonCtx = null) {
         startOffsetSec: meta.startOffsetSec || 0,
         renderOnFullCanvas,
         hasPersistentBgEffects,
+        hasPersistentBackdrop,
+        isContinuousScroll,
         usePremultipliedData,
         outputDuration,
         isStaticOverlay,
@@ -3088,8 +3183,9 @@ async function executeRenderJob(args, daemonCtx = null) {
 
     const singleCtx = createFrameRendererContext({
       napi, item, useAdvent, adventLang, adventAdj, adventInput, vStyle, segments,
-      taskOverlays, middleOvs, regularOvs, W, H, designW, designH, needScale,
+      taskOverlays, middleOvs, regularOvs, overlayCues, W, H, designW, designH, needScale,
       bandY, bandH, renderOnFullCanvas, hasPersistentBgEffects,
+      hasPersistentBackdrop, isContinuousScroll,
       usePremultipliedData, outputDuration, isStaticOverlay, isTimeVaryingAnim,
       steadyInDur, steadyOutDur, canvasFull, targetCanvas, targetCtx, renderer: targetRenderer,
     });
@@ -3123,7 +3219,8 @@ async function executeRenderJob(args, daemonCtx = null) {
   const hasActiveRenderTarget = useAdvent
     ? Boolean(item.style?.png || adventInput?.some((c) => (Number(c.end) || 0) >= 0 && (Number(c.start) || 0) <= outputDuration) || (!adventInput?.length && item.adjustments?.text))
     : (item.kind === 'overlay'
-      ? taskOverlays.some((ov) => ov && !ov.disabled && (ov.type === 'scroll' || ((parseFloat(ov.end ?? 9999) >= 0) && (parseFloat(ov.start ?? 0) <= outputDuration))))
+      ? ((!overlayCues.length || overlayCues.some((c) => (Number(c.end) || 0) + 0.8 >= 0 && (Number(c.start) || 0) - 0.35 <= outputDuration))
+        && taskOverlays.some((ov) => ov && !ov.disabled && (ov.type === 'scroll' || ((parseFloat(ov.end ?? 9999) >= 0) && (parseFloat(ov.start ?? 0) <= outputDuration)))))
       : segments.some((seg) => (Number(seg.end) || 0) >= 0 && (Number(seg.start) || 0) <= outputDuration));
   const renderedActiveFrames = totalFrames - emptyFramesFast;
   if (hasActiveRenderTarget && (renderedActiveFrames <= 0 || !sawVisiblePixel)) {

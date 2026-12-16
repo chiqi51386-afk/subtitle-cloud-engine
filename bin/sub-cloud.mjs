@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 /**
- * 字幕云引擎 (`subtitle-cloud-engine` v7.0.0) — Unified Pure Thin Client CLI
+ * 字幕云引擎 (`subtitle-cloud-engine` v8.0.0) — Unified Pure Thin Client CLI
  *
  * Subcommands:
  *   init     Bootstrap runtime, sync live production skills + USAGE_GUIDE.md, warm render daemon
@@ -884,6 +884,99 @@ async function executeRenderWithKernel(kernel, renderFlags, { noDaemon = false, 
   return await spawnRendererDirect(kernel.renderScript, renderFlags);
 }
 
+const PRE_RENDER_CHECK_INTERVAL_MS = 30000;
+
+function getEngineCheckPath() {
+  return path.join(getCacheRoot(), 'engine-check.json');
+}
+
+function readEngineCheckTimestamp(baseUrl) {
+  try {
+    const p = getEngineCheckPath();
+    if (!fs.existsSync(p)) return 0;
+    const data = JSON.parse(fs.readFileSync(p, 'utf8'));
+    const ts = Number(data?.checks?.[baseUrl] || 0);
+    return Number.isFinite(ts) ? ts : 0;
+  } catch {
+    return 0;
+  }
+}
+
+function recordEngineCheckTimestamp(baseUrl, ts = Date.now()) {
+  try {
+    const p = getEngineCheckPath();
+    let checks = {};
+    if (fs.existsSync(p)) {
+      const prev = JSON.parse(fs.readFileSync(p, 'utf8'));
+      if (prev?.checks && typeof prev.checks === 'object' && !Array.isArray(prev.checks)) {
+        checks = { ...prev.checks };
+      }
+    }
+    checks[baseUrl] = ts;
+    writeFileAtomic(p, JSON.stringify({ checks }, null, 2) + '\n', 0o600);
+  } catch {}
+}
+
+async function preRenderHotUpgrade(baseUrl, initialKernel, opts) {
+  let activeKernel = initialKernel;
+  if (opts.noAutoUpdate || process.env.VN_SUB_NO_AUTO_UPDATE === '1') {
+    return { activeKernel, kernelUpdated: null, kernelUpdateRejected: '' };
+  }
+
+  const lastCheckAt = readEngineCheckTimestamp(baseUrl);
+  if (lastCheckAt > 0 && (Date.now() - lastCheckAt) < PRE_RENDER_CHECK_INTERVAL_MS) {
+    return { activeKernel, kernelUpdated: null, kernelUpdateRejected: '' };
+  }
+
+  let latest;
+  try {
+    latest = await fetchJsonFresh(`${baseUrl}/api/v1/engine/latest?preview=1`, {
+      ...opts,
+      timeoutMs: Number(opts.preCheckTimeoutMs || 2500),
+      cacheBust: true,
+    });
+  } catch {
+    recordEngineCheckTimestamp(baseUrl);
+    return { activeKernel, kernelUpdated: null, kernelUpdateRejected: '' };
+  }
+
+  const remoteSeq = Number(latest?.engine_seq);
+  if (!Number.isFinite(remoteSeq) || remoteSeq <= activeKernel.engine_seq) {
+    recordEngineCheckTimestamp(baseUrl);
+    return { activeKernel, kernelUpdated: null, kernelUpdateRejected: '' };
+  }
+
+  try {
+    const upd = await maybeAutoUpdateKernel(baseUrl, remoteSeq, opts);
+    if (upd?.updated && upd.active) {
+      const fromVersion = upd.from_version || activeKernel.engine_version;
+      activeKernel = upd.active;
+      await shutdownDaemon();
+      if (!opts.noDaemon) {
+        await ensureWarmDaemon(activeKernel, { idleMs: opts.idleMs });
+      }
+      recordEngineCheckTimestamp(baseUrl);
+      return {
+        activeKernel,
+        kernelUpdated: {
+          from_version: fromVersion,
+          to_version: activeKernel.engine_version,
+          engine_seq: activeKernel.engine_seq,
+        },
+        kernelUpdateRejected: '',
+      };
+    }
+    recordEngineCheckTimestamp(baseUrl);
+    return { activeKernel, kernelUpdated: null, kernelUpdateRejected: '' };
+  } catch (err) {
+    return {
+      activeKernel,
+      kernelUpdated: null,
+      kernelUpdateRejected: err?.message || String(err),
+    };
+  }
+}
+
 async function cmdRender(baseUrl, opts) {
   if (!opts.code) throw new Error('--code is required for `render`');
   const codeUpper = String(opts.code).trim().toUpperCase();
@@ -899,7 +992,9 @@ async function cmdRender(baseUrl, opts) {
     throw new Error('Error: --out is required unless --probe-frame is specified.');
   }
 
-  let activeKernel = resolveActiveKernel();
+  const initialKernel = resolveActiveKernel();
+  const preUpdate = await preRenderHotUpgrade(baseUrl, initialKernel, opts);
+  let activeKernel = preUpdate.activeKernel;
   const renderFlags = buildRenderFlags(baseUrl, opts);
   let outObj = await executeRenderWithKernel(activeKernel, renderFlags, {
     noDaemon: Boolean(opts.noDaemon),
@@ -907,28 +1002,35 @@ async function cmdRender(baseUrl, opts) {
   });
 
   if (outObj && typeof outObj === 'object') {
-    const remoteSeq = Number(outObj.remote_engine_seq || outObj.server_engine_seq || outObj.engine_seq || 0);
-    if (!opts.noAutoUpdate && Number.isFinite(remoteSeq) && remoteSeq > activeKernel.engine_seq) {
-      try {
-        const upd = await maybeAutoUpdateKernel(baseUrl, remoteSeq, opts);
-        if (upd?.updated) {
-          const prevVer = activeKernel.engine_version;
-          activeKernel = upd.active;
-          const reRendered = await executeRenderWithKernel(activeKernel, renderFlags, {
-            noDaemon: Boolean(opts.noDaemon),
-            idleMs: opts.idleMs,
-          });
-          if (reRendered && typeof reRendered === 'object') {
-            outObj = reRendered;
+    if (preUpdate.kernelUpdated) {
+      outObj.kernel_updated = preUpdate.kernelUpdated;
+    } else if (preUpdate.kernelUpdateRejected) {
+      outObj.kernel_update_rejected = preUpdate.kernelUpdateRejected;
+    } else {
+      const remoteSeq = Number(outObj.remote_engine_seq || outObj.server_engine_seq || outObj.engine_seq || 0);
+      if (!opts.noAutoUpdate && Number.isFinite(remoteSeq) && remoteSeq > activeKernel.engine_seq) {
+        try {
+          const upd = await maybeAutoUpdateKernel(baseUrl, remoteSeq, opts);
+          if (upd?.updated) {
+            const prevVer = activeKernel.engine_version;
+            activeKernel = upd.active;
+            recordEngineCheckTimestamp(baseUrl);
+            const reRendered = await executeRenderWithKernel(activeKernel, renderFlags, {
+              noDaemon: Boolean(opts.noDaemon),
+              idleMs: opts.idleMs,
+            });
+            if (reRendered && typeof reRendered === 'object') {
+              outObj = reRendered;
+            }
+            outObj.kernel_updated = {
+              from_version: prevVer,
+              to_version: activeKernel.engine_version,
+              engine_seq: activeKernel.engine_seq,
+            };
           }
-          outObj.kernel_updated = {
-            from_version: prevVer,
-            to_version: activeKernel.engine_version,
-            engine_seq: activeKernel.engine_seq,
-          };
+        } catch (err) {
+          outObj.kernel_update_rejected = err?.message || String(err);
         }
-      } catch (err) {
-        outObj.kernel_update_rejected = err?.message || String(err);
       }
     }
 

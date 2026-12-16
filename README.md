@@ -1,4 +1,4 @@
-# 字幕云引擎 (`subtitle-cloud-engine` v7.0.2)
+# 字幕云引擎 (`subtitle-cloud-engine` v8.0.0)
 
 Unified cross-platform headless Linux / macOS / Windows thin-client CLI and Skia + FFmpeg rendering engine. Works across any compatible Subtitle Cloud server library via `--server <origin>`:
 - **Server A (Vietnamese Library)**: https://vn-subtitle-cloud.fb-muse-dad32d.workers.dev

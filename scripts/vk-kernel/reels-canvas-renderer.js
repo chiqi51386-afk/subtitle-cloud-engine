@@ -9275,7 +9275,18 @@ class ReelsCanvasRenderer {
         }
 
         // ── 按每屏词数上限 (max_words_per_segment) 与句尾标点自动切分自然短句屏 ──
-        const maxWordsPerSeg = Math.max(0, parseInt(s.max_words_per_segment, 10) || 0);
+        let maxWordsPerSeg = Math.max(0, parseInt(s.max_words_per_segment, 10) || 0);
+        const _countCsvEntries = (val) => {
+            if (Array.isArray(val)) return val.map(v => String(v || '').trim()).filter(Boolean).length;
+            if (typeof val === 'string') return val.split(',').map(v => v.trim()).filter(Boolean).length;
+            return 0;
+        };
+        const wrapLinesCfg = Math.max(0, parseInt(s.wrap_lines, 10) || 0);
+        const maxWordsPerLineCfg = Math.max(0, parseInt(s.max_words_per_line, 10) || 0);
+        const hasMultiLinePhStyle = _countCsvEntries(s.ph_line_colors) >= 2 || _countCsvEntries(s.ph_line_scales) >= 2;
+        if (maxWordsPerSeg > 0 && wrapLinesCfg >= 3 && hasMultiLinePhStyle && maxWordsPerLineCfg >= 1) {
+            maxWordsPerSeg = Math.max(maxWordsPerSeg, wrapLinesCfg * maxWordsPerLineCfg);
+        }
         if (!_isSubCall && maxWordsPerSeg > 0 && (!segment.styled_ranges || segment.styled_ranges.length === 0)) {
             const subSeg = this._resolveSubSegmentByWordLimit(segment, s, currentTime, maxWordsPerSeg);
             if (subSeg && subSeg !== segment) {
@@ -12943,6 +12954,30 @@ class ReelsCanvasRenderer {
             }
         }
         if (curChunk.length > 0) chunks.push(curChunk);
+
+        // 防 1 词孤儿尾段均衡再分配（同自然句内 4+1 -> 3+2）
+        for (let i = 1; i < chunks.length; i++) {
+            const prevChunk = chunks[i - 1];
+            const currChunk = chunks[i];
+            if (!currChunk || currChunk.length !== 1) continue;
+            if (!prevChunk || prevChunk.length < 3) continue;
+
+            const nextChunk = i + 1 < chunks.length ? chunks[i + 1] : null;
+            const currLastWord = currChunk[currChunk.length - 1];
+            const pauseAfter = nextChunk
+                ? ((Number(nextChunk[0]?.start) || 0) - (Number(currLastWord?.end) || 0))
+                : 0;
+            const isClauseTail = (i === chunks.length - 1) || isSentenceEndToken(currLastWord?.word) || pauseAfter >= 0.35;
+            if (!isClauseTail) continue;
+
+            const prevLastWord = prevChunk[prevChunk.length - 1];
+            const pauseBefore = (Number(currChunk[0]?.start) || 0) - (Number(prevLastWord?.end) || 0);
+            if (pauseBefore >= 0.35) continue;
+            if (isSentenceEndToken(prevLastWord?.word)) continue;
+
+            currChunk.unshift(prevChunk.pop());
+        }
+
         if (chunks.length <= 1) return segment;
 
         const subPages = chunks.map((chunkWords, idx) => {
@@ -15612,6 +15647,10 @@ class ReelsCanvasRenderer {
         });
         if (groupIndex < 0) return;
         const group = groups[groupIndex];
+        const groupStart = groupIndex === 0 ? Math.min(segment.start, group[0].start) : group[0].start;
+        const groupEnd = groupIndex === groups.length - 1
+            ? Math.max(segment.end, group[group.length - 1].end)
+            : groups[groupIndex + 1][0].start;
 
         const contextIndex = this._contextSegments?.findIndex(seg => seg === segment ||
             (seg.start === segment.start && seg.end === segment.end && seg.text === segment.text)) ?? -1;
@@ -15728,39 +15767,83 @@ class ReelsCanvasRenderer {
             }
         }
 
-        // Third pass: compute final coordinates (x, y) for each token item
+        // Third pass: compute final coordinates (x, y, baselineY) for each token item
+        // using alphabetic baseline metrics so browser Canvas and Rust Skia position glyphs identically.
         let blockWidth = 0;
         measuredRows.forEach(r => {
             blockWidth = Math.max(blockWidth, r.indentPx + r.naturalWidth);
         });
 
         const items = [];
+        const rowMetricsInfo = [];
         let cursorY = 0;
+        ctx.save();
+        ctx.textBaseline = 'alphabetic';
         measuredRows.forEach((r, rIdx) => {
             const maxRowFont = Math.max(...r.sizes);
-            const rowHeight = maxRowFont * (isZigzag4 ? 1.04 : 1.07);
+            let rowAscent = 0;
+            let rowDescent = 0;
+            let hasAnyMetrics = false;
+            r.tokens.forEach((tok, i) => {
+                const sz = r.sizes[i];
+                const isEmph = Boolean(r.emphasisFlags?.[i]);
+                ctx.font = font(sz, isEmph);
+                const m = typeof ctx.measureText === 'function' ? ctx.measureText(tok.text) : null;
+                const rawAsc = Number(m?.actualBoundingBoxAscent);
+                const rawDesc = Number(m?.actualBoundingBoxDescent);
+                if (Number.isFinite(rawAsc) && Number.isFinite(rawDesc) && (rawAsc > 0 || rawDesc > 0)) {
+                    hasAnyMetrics = true;
+                    rowAscent = Math.max(rowAscent, Math.max(0, rawAsc));
+                    rowDescent = Math.max(rowDescent, Math.max(0, rawDesc));
+                } else {
+                    rowAscent = Math.max(rowAscent, sz * 0.72);
+                    rowDescent = Math.max(rowDescent, sz * 0.18);
+                }
+            });
+            if (!hasAnyMetrics || rowAscent <= 0) {
+                rowAscent = Math.max(rowAscent, maxRowFont * 0.72);
+                if (rowDescent <= 0) rowDescent = maxRowFont * 0.18;
+            }
+            const rowSpan = rowAscent + rowDescent;
+            const rowHeight = Math.max(maxRowFont * (isZigzag4 ? 1.04 : 1.07), rowSpan + maxRowFont * 0.04);
+            const rowRawH = Math.max(maxRowFont * 1.12, rowSpan + maxRowFont * 0.04);
+            const rowBoxTop = cursorY;
+            const rowBoxMidY = rowBoxTop + rowRawH * 0.5;
+            const rowBaselineY = rowBoxMidY + (rowAscent - rowDescent) * 0.5;
+            rowMetricsInfo.push({
+                rowTop: rowBoxTop,
+                rowRawH,
+                rowBaselineY,
+                rowAscent,
+                rowDescent,
+            });
+
             let cursorX = r.align === 'center'
                 ? (blockWidth - r.naturalWidth) / 2
                 : r.align === 'right'
                     ? (blockWidth - r.naturalWidth)
                     : r.indentPx;
-            const rowStart = r.tokens[0]?.start ?? group.start;
+            const rowStart = r.tokens[0]?.start ?? groupStart;
 
             r.tokens.forEach((tok, i) => {
                 const sz = r.sizes[i];
                 const w = r.widths[i];
                 const isEmph = Boolean(r.emphasisFlags?.[i]);
+                const itemH = Math.abs(sz - maxRowFont) < 0.5 ? rowRawH : sz * 1.12;
+                const itemY = Math.abs(sz - maxRowFont) < 0.5
+                    ? rowBoxTop
+                    : Math.max(rowBoxTop, rowBaselineY - sz * 0.85);
                 items.push({
                     ...tok,
                     rowIndex: rIdx,
                     rowStart,
                     wordIndex: items.length,
                     x: cursorX,
-                    // Baseline-align mixed sizes within the same row
-                    y: cursorY + (maxRowFont - sz) * 0.88,
+                    y: itemY,
+                    baselineY: rowBaselineY,
                     size: sz,
                     width: w,
-                    height: sz * 1.12,
+                    height: itemH,
                     isEmphasis: isEmph,
                 });
                 cursorX += w + r.gap;
@@ -15768,6 +15851,7 @@ class ReelsCanvasRenderer {
 
             cursorY += rowHeight + (rIdx < measuredRows.length - 1 ? mixedRowGap : 0);
         });
+        ctx.restore();
 
         const totalHeight = Math.max(1, cursorY);
         const availableW = videoW * Math.max(0.2, Math.min(0.95, (Number(s.wrap_width_percent) || 80) / 100));
@@ -15789,8 +15873,8 @@ class ReelsCanvasRenderer {
         const animOutType = String(s.anim_out_type || 'none').trim() || 'none';
         const inDur = Math.max(0.08, Number(s.anim_in_duration) || 0.28);
         const outDur = Math.max(0, Number(s.anim_out_duration) || 0.25);
-        const groupDur = Math.max(0.01, group.end - group.start);
-        const dtToEnd = group.end - currentTime;
+        const groupDur = Math.max(0.01, groupEnd - groupStart);
+        const dtToEnd = groupEnd - currentTime;
 
         // Group-level exit animation (preserves layout while fading/sliding/shrinking out at group end)
         let groupOutAlpha = 1;
@@ -15831,86 +15915,9 @@ class ReelsCanvasRenderer {
         ctx.scale(scale * groupOutScale, scale * groupOutScale);
         ctx.translate(-blockWidth / 2, -totalHeight / 2);
         ctx.textAlign = 'left';
-        ctx.textBaseline = 'top';
+        ctx.textBaseline = 'alphabetic';
         const baseAlpha = Number(s.opacity_text_global ?? 1);
         ctx.globalAlpha *= baseAlpha * groupOutAlpha;
-
-        const isMixedBoxWipe = Boolean(s.box_wipe_enabled || animInType === 'box_wipe');
-        if (s.use_box || isMixedBoxWipe) {
-            const padX = Number.isFinite(Number(s.box_padding_x)) ? Number(s.box_padding_x) : 14;
-            const padY = Number.isFinite(Number(s.box_padding_y)) ? Number(s.box_padding_y) : 8;
-            const bgAlpha = Math.max(0, Math.min(1, Number(s.opacity_bg ?? 200) / 255));
-            const bgRad = Math.max(0, Number(s.box_radius ?? 0));
-            const rowBoxes = [];
-            const rowWidths = [];
-            const backingLines = [];
-            for (let rIdx = 0; rIdx < measuredRows.length; rIdx++) {
-                const rowItems = items.filter(it => it.rowIndex === rIdx);
-                if (!rowItems.length) continue;
-                const minX = Math.min(...rowItems.map(it => it.x));
-                const maxX = Math.max(...rowItems.map(it => it.x + it.width));
-                const minY = Math.min(...rowItems.map(it => it.y));
-                const maxY = Math.max(...rowItems.map(it => it.y + it.height));
-                const rawW = Math.max(1, maxX - minX);
-                const rawH = Math.max(1, maxY - minY);
-                const boxX = minX - padX;
-                const boxY = minY - padY * 0.5;
-                const w = rawW + padX * 2;
-                rowWidths.push(w);
-                rowBoxes.push({ x: boxX, y: boxY, w, h: rawH + padY });
-                const ltMix = typeof globalThis !== 'undefined' ? globalThis.ReelsLocaleText : null;
-                const mixRawJoined = rowItems.map(it => it.text).join('');
-                const mixJoiner = (ltMix && typeof ltMix.getJoiner === 'function') ? ltMix.getJoiner(mixRawJoined) : ' ';
-                backingLines.push({
-                    text: rowItems.map(it => it.text).join(mixJoiner).trim(),
-                    x: minX,
-                    y: minY,
-                    w: rawW,
-                    h: rawH,
-                    fontSize: Math.max(...rowItems.map(it => it.size || base)),
-                    lineIndex: rIdx,
-                });
-            }
-            const brushEngine = (typeof window !== 'undefined' && (window.ReelsBrushEngine || window.ReelsOverlay?.ReelsBrushEngine))
-                || (typeof globalThis !== 'undefined' && (globalThis.ReelsBrushEngine || globalThis.ReelsOverlay?.ReelsBrushEngine));
-            const bStyle = s.box_brush_style;
-            const isTextBacking = !isMixedBoxWipe && Boolean(brushEngine && typeof brushEngine.isTextBackingStyle === 'function' && brushEngine.isTextBackingStyle(bStyle));
-            if (isTextBacking && backingLines.length > 0) {
-                ctx.save();
-                ctx.globalAlpha *= bgAlpha;
-                brushEngine.drawTextCutoutBacking(ctx, backingLines, {
-                    style: bStyle,
-                    color: s.color_bg || '#F6F0E4',
-                    opacity: 1,
-                    colormode: s.box_brush_color_mode || 'original',
-                    padX,
-                    padY,
-                    padTop: padY,
-                    padBottom: padY,
-                    time: Number(currentTime) || 0,
-                });
-                ctx.restore();
-            } else {
-                const wipedRowWidths = (isMixedBoxWipe && anim && typeof anim.computeBoxWipeLineWidths === 'function')
-                    ? anim.computeBoxWipeLineWidths(currentTime, group.start, group.end, rowWidths)
-                    : rowWidths;
-                ctx.save();
-                ctx.globalAlpha *= bgAlpha;
-                ctx.fillStyle = s.color_bg || '#000000';
-                for (let bi = 0; bi < rowBoxes.length; bi++) {
-                    const rb = rowBoxes[bi];
-                    const drawW = wipedRowWidths[bi] || 0;
-                    if (drawW <= 0.5) continue;
-                    if (bgRad > 0) {
-                        this._roundRect(ctx, rb.x, rb.y, drawW, rb.h, Math.min(bgRad, drawW / 2, rb.h / 2));
-                        ctx.fill();
-                    } else {
-                        ctx.fillRect(rb.x, rb.y, drawW, rb.h);
-                    }
-                }
-                ctx.restore();
-            }
-        }
 
         // Resolve active spoken word index across the group (bridging inter-word silence/space gaps)
         let activeSpokenIdx = items.findIndex(it => currentTime >= it.start && currentTime < it.end);
@@ -15926,8 +15933,13 @@ class ReelsCanvasRenderer {
             }
         }
 
+        // Pre-resolve word trigger timing & visibility so backing cards are never drawn for unrevealed rows
+        const bpm = Math.max(30, Number(s.metronome_bpm) || 120);
+        const metroUnreadOp = Math.max(0, Math.min(1, Number(s.metro_unread_opacity ?? 0) / 255));
+        const hideUnreadOp = Number(s.unread_opacity ?? 0);
         for (const item of items) {
             if (s.only_show_active_word && item.wordIndex !== activeSpokenIdx) {
+                item._isVisible = false;
                 continue;
             }
 
@@ -15935,29 +15947,126 @@ class ReelsCanvasRenderer {
                 ? Math.min(segment.start, item.start)
                 : item.start;
             if ((animInType === 'box_wipe' || s.box_wipe_enabled) && !s.hide_until_spoken) {
-                triggerStart = groupIndex === 0 ? Math.min(segment.start, group.start) : group.start;
+                triggerStart = groupIndex === 0 ? Math.min(segment.start, groupStart) : groupStart;
             } else if (animInType === 'bullet_reveal') {
                 triggerStart = (groupIndex === 0 && item.rowIndex === 0)
                     ? Math.min(segment.start, item.rowStart ?? item.start)
                     : (item.rowStart ?? item.start);
             } else if (animInType === 'metronome') {
-                const bpm = Math.max(30, Number(s.metronome_bpm) || 120);
-                triggerStart = group.start + item.wordIndex * (60 / bpm);
+                triggerStart = groupStart + item.wordIndex * (60 / bpm);
             }
 
-            let isUnreadMetronome = false;
-            let isUnreadSemiTransparent = false;
+            item._triggerStart = triggerStart;
+            item._isUnreadMetronome = false;
+            item._isUnreadSemiTransparent = false;
             if (currentTime < triggerStart) {
                 if (animInType === 'metronome') {
-                    const unreadOp = Math.max(0, Math.min(1, Number(s.metro_unread_opacity ?? 0) / 255));
-                    if (unreadOp <= 0.01) continue;
-                    isUnreadMetronome = true;
-                } else if (s.hide_until_spoken && Number(s.unread_opacity ?? 0) > 0) {
-                    isUnreadSemiTransparent = true;
+                    if (metroUnreadOp <= 0.01) {
+                        item._isVisible = false;
+                        continue;
+                    }
+                    item._isUnreadMetronome = true;
+                } else if (s.hide_until_spoken && hideUnreadOp > 0) {
+                    item._isUnreadSemiTransparent = true;
                 } else {
+                    item._isVisible = false;
                     continue;
                 }
             }
+            item._isVisible = true;
+        }
+
+        const isMixedBoxWipe = Boolean(s.box_wipe_enabled || animInType === 'box_wipe');
+        if (s.use_box || isMixedBoxWipe) {
+            const padX = Number.isFinite(Number(s.box_padding_x)) ? Number(s.box_padding_x) : 14;
+            const padY = Number.isFinite(Number(s.box_padding_y)) ? Number(s.box_padding_y) : 8;
+            const bgAlpha = Math.max(0, Math.min(1, Number(s.opacity_bg ?? 200) / 255));
+            const bgRad = Math.max(0, Number(s.box_radius ?? 0));
+            const rowBoxes = [];
+            const rowWidths = [];
+            const backingLines = [];
+            for (let rIdx = 0; rIdx < measuredRows.length; rIdx++) {
+                const rowItems = items.filter(it => it.rowIndex === rIdx);
+                if (!rowItems.length) continue;
+                const rowVisible = rowItems.some(it => it._isVisible);
+                const rowInfo = rowMetricsInfo[rIdx];
+                const minX = Math.min(...rowItems.map(it => it.x));
+                const maxX = Math.max(...rowItems.map(it => it.x + it.width));
+                const minY = rowInfo ? rowInfo.rowTop : Math.min(...rowItems.map(it => it.y));
+                const maxY = rowInfo ? (rowInfo.rowTop + rowInfo.rowRawH) : Math.max(...rowItems.map(it => it.y + it.height));
+                const rawW = Math.max(1, maxX - minX);
+                const rawH = Math.max(1, maxY - minY);
+                const boxX = minX - padX;
+                const boxY = minY - padY * 0.5;
+                const w = rawW + padX * 2;
+                rowWidths.push(w);
+                rowBoxes.push({ x: boxX, y: boxY, w, h: rawH + padY, visible: rowVisible });
+                const ltMix = typeof globalThis !== 'undefined' ? globalThis.ReelsLocaleText : null;
+                const mixRawJoined = rowItems.map(it => it.text).join('');
+                const mixJoiner = (ltMix && typeof ltMix.getJoiner === 'function') ? ltMix.getJoiner(mixRawJoined) : ' ';
+                backingLines.push({
+                    text: rowItems.map(it => it.text).join(mixJoiner).trim(),
+                    x: minX,
+                    y: minY,
+                    textY: rowInfo ? rowInfo.rowBaselineY : (minY + rawH * 0.78),
+                    textBaseline: 'alphabetic',
+                    w: rawW,
+                    h: rawH,
+                    fontSize: Math.max(...rowItems.map(it => it.size || base)),
+                    lineIndex: rIdx,
+                    visible: rowVisible,
+                });
+            }
+            const brushEngine = (typeof window !== 'undefined' && (window.ReelsBrushEngine || window.ReelsOverlay?.ReelsBrushEngine))
+                || (typeof globalThis !== 'undefined' && (globalThis.ReelsBrushEngine || globalThis.ReelsOverlay?.ReelsBrushEngine));
+            const bStyle = s.box_brush_style;
+            const isTextBacking = !isMixedBoxWipe && Boolean(brushEngine && typeof brushEngine.isTextBackingStyle === 'function' && brushEngine.isTextBackingStyle(bStyle));
+            if (isTextBacking) {
+                const visibleBackingLines = backingLines.filter(bl => bl.visible);
+                if (visibleBackingLines.length > 0) {
+                    ctx.save();
+                    ctx.globalAlpha *= bgAlpha;
+                    brushEngine.drawTextCutoutBacking(ctx, visibleBackingLines, {
+                        style: bStyle,
+                        color: s.color_bg || '#F6F0E4',
+                        opacity: 1,
+                        colormode: s.box_brush_color_mode || 'original',
+                        padX,
+                        padY,
+                        padTop: padY,
+                        padBottom: padY,
+                        time: Number(currentTime) || 0,
+                    });
+                    ctx.restore();
+                }
+            } else {
+                const wipedRowWidths = (isMixedBoxWipe && anim && typeof anim.computeBoxWipeLineWidths === 'function')
+                    ? anim.computeBoxWipeLineWidths(currentTime, groupStart, groupEnd, rowWidths)
+                    : rowWidths;
+                ctx.save();
+                ctx.globalAlpha *= bgAlpha;
+                ctx.fillStyle = s.color_bg || '#000000';
+                for (let bi = 0; bi < rowBoxes.length; bi++) {
+                    const rb = rowBoxes[bi];
+                    if (!rb.visible) continue;
+                    const drawW = wipedRowWidths[bi] || 0;
+                    if (drawW <= 0.5) continue;
+                    if (bgRad > 0) {
+                        this._roundRect(ctx, rb.x, rb.y, drawW, rb.h, Math.min(bgRad, drawW / 2, rb.h / 2));
+                        ctx.fill();
+                    } else {
+                        ctx.fillRect(rb.x, rb.y, drawW, rb.h);
+                    }
+                }
+                ctx.restore();
+            }
+        }
+
+        for (const item of items) {
+            if (!item._isVisible) continue;
+            const triggerStart = item._triggerStart;
+            const isUnreadMetronome = item._isUnreadMetronome;
+            const isUnreadSemiTransparent = item._isUnreadSemiTransparent;
 
             const elapsed = Math.max(0, currentTime - triggerStart);
             const sizeRatio = item.size / Math.max(24, base);
@@ -16023,7 +16132,7 @@ class ReelsCanvasRenderer {
                 if (elapsed < popDur) {
                     const minS = Math.max(1.06, Number(s.word_pop_random_pulse_min_scale || 1.10));
                     const maxS = Math.max(minS, Math.min(1.48, Number(s.word_pop_random_pulse_max_scale || s.word_pop_random_max_scale || 1.36)));
-                    const key = (item.wordIndex + 1) * 12.9898 + group.start * 78.233 + item.start * 37.719;
+                    const key = (item.wordIndex + 1) * 12.9898 + groupStart * 78.233 + item.start * 37.719;
                     const rand = Math.abs((Math.sin(key) * 43758.5453) % 1);
                     const peak = (minS + (maxS - minS) * rand) * (item.isEmphasis ? 1.05 : 1.0);
                     const inHalf = popDur * 0.45;
@@ -16070,7 +16179,7 @@ class ReelsCanvasRenderer {
                 }
                 const amp = (Number(s.floating_amplitude) || 8) * sizeRatio * 0.65;
                 const period = Math.max(0.4, Number(s.floating_period) || 2.0);
-                offsetY += amp * Math.sin((2 * Math.PI * (currentTime - group.start)) / period + item.rowIndex * 0.9 + item.wordIndex * 0.45);
+                offsetY += amp * Math.sin((2 * Math.PI * (currentTime - groupStart)) / period + item.rowIndex * 0.9 + item.wordIndex * 0.45);
             } else if (animInType === 'bullet_reveal') {
                 if (elapsed < inDur) {
                     const t = elapsed / inDur;
@@ -16210,7 +16319,7 @@ class ReelsCanvasRenderer {
             if (animInType === 'holy_glow' && typeof ctx.strokeText === 'function') {
                 const glowRadius = Math.max(1, Math.min(16, Math.round((Number(s.holy_glow_radius) || 6) * sizeRatio)));
                 const glowColor = s.holy_glow_color || '#FFFFAA';
-                const pulse = 0.65 + 0.35 * Math.sin((2 * Math.PI * (currentTime - group.start)) / Math.max(0.3, Number(s.holy_glow_period) || 3.0));
+                const pulse = 0.65 + 0.35 * Math.sin((2 * Math.PI * (currentTime - groupStart)) / Math.max(0.3, Number(s.holy_glow_period) || 3.0));
                 ctx.save();
                 for (let gr = glowRadius; gr > 0; gr--) {
                     const ga = (80 * pulse * (gr / glowRadius) * 0.5) / 255;
@@ -16218,7 +16327,7 @@ class ReelsCanvasRenderer {
                     ctx.strokeStyle = glowColor;
                     ctx.lineWidth = gr * 2;
                     ctx.lineJoin = 'round';
-                    ctx.strokeText(item.text, item.x, item.y);
+                    ctx.strokeText(item.text, item.x, item.baselineY);
                 }
                 ctx.restore();
             }
@@ -16262,7 +16371,7 @@ class ReelsCanvasRenderer {
                             const prevFilter = ctx.filter || 'none';
                             ctx.filter = (prevFilter !== 'none' ? `${prevFilter} ` : '') + `blur(${tf.blurPx.toFixed(1)}px)`;
                         }
-                        this._drawWord(ctx, ch, charX, item.y, wordColor,
+                        this._drawWord(ctx, ch, charX, item.baselineY, wordColor,
                             !!s.use_stroke, s.color_outline || '#000000', Number(s.border_width) || 0, 1,
                             Number(s.shadow_blur) || 0, Number(s.shadow_offset_x) || 0, Number(s.shadow_offset_y) || 0,
                             s.color_shadow || '#000000', Number(s.opacity_shadow ?? 210) / 255, 0, s);
@@ -16277,12 +16386,12 @@ class ReelsCanvasRenderer {
                     ? twChars.length
                     : Math.max(1, Math.min(twChars.length, Math.floor((elapsed / revealWin) * twChars.length) + 1));
                 const revealedText = twChars.slice(0, revealedCount).join('');
-                this._drawWord(ctx, revealedText, item.x, item.y, wordColor,
+                this._drawWord(ctx, revealedText, item.x, item.baselineY, wordColor,
                     !!s.use_stroke, s.color_outline || '#000000', Number(s.border_width) || 0, 1,
                     Number(s.shadow_blur) || 0, Number(s.shadow_offset_x) || 0, Number(s.shadow_offset_y) || 0,
                     s.color_shadow || '#000000', Number(s.opacity_shadow ?? 210) / 255, 0, s);
             } else {
-                this._drawWord(ctx, item.text, item.x, item.y, wordColor,
+                this._drawWord(ctx, item.text, item.x, item.baselineY, wordColor,
                     !!s.use_stroke, s.color_outline || '#000000', Number(s.border_width) || 0, 1,
                     Number(s.shadow_blur) || 0, Number(s.shadow_offset_x) || 0, Number(s.shadow_offset_y) || 0,
                     s.color_shadow || '#000000', Number(s.opacity_shadow ?? 210) / 255, 0, s);
@@ -16370,39 +16479,132 @@ class ReelsCanvasRenderer {
     _renderKineticGlowStack(s, segment, currentTime, videoW, videoH) {
         const segStart = Number(segment.start) || 0;
         const segEnd = Number(segment.end) || segStart;
-        if (currentTime < segStart || currentTime > segEnd) return;
+        if (currentTime < segStart - 1e-4 || currentTime > segEnd + 1e-4) return;
 
-        const words = this._getTimedWords(segment).map(w => ({
-            ...w,
-            word: this._applyTextTransform(w.word || '', s),
-        }));
-        if (!words.length) return;
+        // Collect timed words across contiguous _contextSegments when available so
+        // 1-word Whisper cues or narrow-split segments still form multi-word 3-layer stacks.
+        let allWords = [];
+        const ctxSegs = Array.isArray(this._contextSegments) && this._contextSegments.length > 0
+            ? this._contextSegments
+            : null;
+        const matchesContext = Boolean(ctxSegs && ctxSegs.some(cs =>
+            cs === segment || (Math.abs((Number(cs.start) || 0) - segStart) < 1e-3 && Math.abs((Number(cs.end) || 0) - segEnd) < 1e-3)
+        ));
 
-        let activeIdx = -1;
-        for (let i = 0; i < words.length; i++) {
-            if (currentTime >= words[i].start) activeIdx = i;
-            else break;
+        if (matchesContext && ctxSegs.length > 1) {
+            for (const cs of ctxSegs) {
+                const segWords = this._getTimedWords(cs).map(w => ({
+                    ...w,
+                    word: this._applyTextTransform(w.word || '', s),
+                })).filter(w => w.word && w.word.trim());
+                allWords.push(...segWords);
+            }
+        } else {
+            allWords = this._getTimedWords(segment).map(w => ({
+                ...w,
+                word: this._applyTextTransform(w.word || '', s),
+            })).filter(w => w.word && w.word.trim());
         }
-        if (activeIdx < 0) activeIdx = 0;
+        if (!allWords.length) return;
+
+        const firstSegStart = (matchesContext && ctxSegs.length > 1)
+            ? (Number(ctxSegs[0].start) || 0)
+            : segStart;
+        const lastSegEnd = (matchesContext && ctxSegs.length > 1)
+            ? (Number(ctxSegs[ctxSegs.length - 1].end) || segEnd)
+            : segEnd;
 
         const ctx = this.ctx;
         const clamp01 = (v) => Math.max(0, Math.min(1, v));
         const maxGroupWords = Math.max(2, Math.min(6, parseInt(s.kinetic_group_words, 10) || 4));
-        let groupStart = 0;
-        let wordsInGroup = 0;
-        for (let i = 0; i < activeIdx; i++) {
-            wordsInGroup++;
-            const endsPhrase = /[.!?;:，。！？；：]$/.test(words[i].word || '');
-            if (endsPhrase || wordsInGroup >= maxGroupWords) {
-                groupStart = i + 1;
-                wordsInGroup = 0;
+
+        // Split into phrase runs across genuine silence pauses (>0.85s), then into balanced
+        // stack groups of 2..maxGroupWords (avoiding 1-word orphans when >=2 words are available).
+        const phraseRuns = [];
+        let currRun = [];
+        for (let i = 0; i < allWords.length; i++) {
+            const w = allWords[i];
+            if (currRun.length > 0) {
+                const prev = currRun[currRun.length - 1];
+                const gap = (Number(w.start) || 0) - (Number(prev.end) || 0);
+                if (gap > 0.85) {
+                    phraseRuns.push(currRun);
+                    currRun = [];
+                }
+            }
+            currRun.push({ ...w, globalIndex: i });
+        }
+        if (currRun.length > 0) phraseRuns.push(currRun);
+
+        const groups = [];
+        for (const run of phraseRuns) {
+            const runGroups = [];
+            let currGroup = [];
+            for (let ri = 0; ri < run.length; ri++) {
+                const w = run[ri];
+                currGroup.push(w);
+                const remaining = run.length - 1 - ri;
+                const endsStrong = /[.!?;。！？；]["'”’)]*$/u.test(w.word || '');
+                const endsClause = /[,:;，：]["'”’)]*$/u.test(w.word || '');
+                const shouldBreak = currGroup.length >= maxGroupWords
+                    || (endsStrong && currGroup.length >= 2)
+                    || (endsClause && currGroup.length >= 2 && remaining >= 2);
+                if (shouldBreak && remaining > 0) {
+                    runGroups.push(currGroup);
+                    currGroup = [];
+                }
+            }
+            if (currGroup.length > 0) runGroups.push(currGroup);
+            // Prevent trailing 1-word orphan group inside a multi-word run (e.g. 4 words -> 2+2 instead of 3+1)
+            if (runGroups.length >= 2 && runGroups[runGroups.length - 1].length === 1) {
+                const prevG = runGroups[runGroups.length - 2];
+                if (prevG.length >= 3) {
+                    const lastWord = runGroups[runGroups.length - 1][0];
+                    const combined = [...prevG, lastWord];
+                    const splitAt = Math.ceil(combined.length / 2);
+                    runGroups[runGroups.length - 2] = combined.slice(0, splitAt);
+                    runGroups[runGroups.length - 1] = combined.slice(splitAt);
+                }
+            }
+            groups.push(...runGroups);
+        }
+        if (!groups.length) return;
+
+        // Locate the active group for currentTime; return empty if inside a >0.85s silence gap
+        let activeGroupIdx = -1;
+        let activeGroupStart = segStart;
+        let activeGroupEnd = segEnd;
+        let gapBefore = Infinity;
+        let gapAfter = Infinity;
+        for (let gi = 0; gi < groups.length; gi++) {
+            const g = groups[gi];
+            const prevG = gi > 0 ? groups[gi - 1] : null;
+            const nextG = gi + 1 < groups.length ? groups[gi + 1] : null;
+            const gFirstStart = gi === 0 ? Math.min(firstSegStart, g[0].start) : g[0].start;
+            const gLastEnd = g[g.length - 1].end;
+            const prevGap = prevG ? (g[0].start - prevG[prevG.length - 1].end) : Infinity;
+            const nextGap = nextG ? (nextG[0].start - gLastEnd) : Infinity;
+            const gEnd = (nextG && nextGap <= 0.85)
+                ? nextG[0].start
+                : Math.max(gLastEnd, gi === groups.length - 1 ? lastSegEnd : gLastEnd);
+            if (currentTime >= gFirstStart - 1e-4 && (gi === groups.length - 1 ? currentTime <= gEnd + 1e-4 : currentTime < gEnd)) {
+                activeGroupIdx = gi;
+                activeGroupStart = gFirstStart;
+                activeGroupEnd = gEnd;
+                gapBefore = prevGap;
+                gapAfter = nextGap;
+                break;
             }
         }
+        if (activeGroupIdx < 0) return;
 
-        const visible = [];
-        for (let i = groupStart; i <= activeIdx; i++) {
-            visible.push({ ...words[i], globalIndex: i });
+        const group = groups[activeGroupIdx];
+        let activeLocalIdx = 0;
+        for (let i = 0; i < group.length; i++) {
+            if (currentTime >= group[i].start - 1e-4) activeLocalIdx = i;
+            else break;
         }
+        const visible = group.slice(0, activeLocalIdx + 1);
         if (!visible.length) return;
 
         const cx = (typeof s.pos_x === 'number' && s.pos_x <= 1)
@@ -16410,18 +16612,17 @@ class ReelsCanvasRenderer {
         const cy = (typeof s.pos_y === 'number' && s.pos_y <= 1)
             ? s.pos_y * videoH : (Number(s.pos_y) || videoH * 0.40);
 
-        const segIn = clamp01((currentTime - segStart) / 0.12);
-        const segOut = clamp01((segEnd - currentTime) / 0.18);
+        const groupDur = Math.max(0.01, activeGroupEnd - activeGroupStart);
+        // Never start segIn at 0 or dip to 0 between contiguous groups (eliminates blank boundary flickers)
+        const segIn = (activeGroupIdx === 0 || gapBefore > 0.35)
+            ? (0.40 + 0.60 * clamp01((currentTime - activeGroupStart) / 0.10))
+            : 1.0;
+        const fadeOutDur = Math.min(0.18, Math.max(0.05, groupDur * 0.25));
+        const segOut = (activeGroupIdx === groups.length - 1 || gapAfter > 0.35)
+            ? clamp01((activeGroupEnd - currentTime) / fadeOutDur)
+            : 1.0;
         const overallAlpha = Math.min(segIn, segOut);
-        const groupIntro = clamp01((currentTime - words[groupStart].start) / 0.12);
-
-        const kineticDimVal = Number(s.kinetic_background_dim ?? 0);
-        if (groupStart > 0 && groupIntro < 1 && kineticDimVal > 0.001) {
-            ctx.save();
-            ctx.fillStyle = `rgba(0,0,0,${(1 - groupIntro) * 0.72 * Math.min(1, kineticDimVal / 0.68)})`;
-            ctx.fillRect(0, 0, videoW, videoH);
-            ctx.restore();
-        }
+        if (overallAlpha <= 0.005) return;
 
         const fontFamily = s.font_family || 'Playfair Display';
         const fallbackFamily = _resolveGenericFallback(fontFamily);
@@ -16456,7 +16657,8 @@ class ReelsCanvasRenderer {
         const padX = Math.max(0, Number(s.box_padding_x ?? 18));
         const padY = Math.max(0, Number(s.box_padding_y ?? 8));
 
-        const layout = visible.map((w, localIndex) => {
+        // Pre-compute full-group stack geometry so lead/hero/tail layers never jump as words reveal
+        const layout = group.map((w, localIndex) => {
             // Reference layout: a small lead word, one oversized hero word,
             // then a smaller trailing word with a slight rightward offset.
             const scalePattern = [
@@ -16465,36 +16667,48 @@ class ReelsCanvasRenderer {
                 Math.min(maxScale, minScale * 1.08),
                 minScale + (maxScale - minScale) * 0.42,
             ];
-            let finalScale = scalePattern[localIndex % scalePattern.length];
+            const finalScale = group.length === 1
+                ? Math.max(1.0, (minScale + maxScale) * 0.55)
+                : scalePattern[localIndex % scalePattern.length];
             const localT = clamp01((currentTime - w.start) / popDuration);
             const eased = 1 - Math.pow(1 - localT, 3);
-            const isActive = w.globalIndex === activeIdx;
-            const entranceScale = isActive ? (1.30 - 0.30 * eased) : 1;
-            let fontSize = baseSize * finalScale * entranceScale;
-            let fontStr = `${italic ? 'italic ' : ''}${fontWeight} ${fontSize}px "${fontFamily}", ${fallbackFamily}`;
-            ctx.font = fontStr;
-            let width = this._measureTextWithSpacing(ctx, w.word, letterSpacing);
-            if (width > maxTextWidth) {
-                const fit = maxTextWidth / Math.max(1, width);
-                fontSize *= fit;
-                fontStr = `${italic ? 'italic ' : ''}${fontWeight} ${fontSize}px "${fontFamily}", ${fallbackFamily}`;
-                ctx.font = fontStr;
-                width = this._measureTextWithSpacing(ctx, w.word, letterSpacing);
+            const isActive = localIndex === activeLocalIdx;
+            const entranceScale = isActive ? (1.22 - 0.22 * eased) : 1;
+            const settledSize = baseSize * finalScale;
+            let settledFontStr = `${italic ? 'italic ' : ''}${fontWeight} ${settledSize}px "${fontFamily}", ${fallbackFamily}`;
+            ctx.font = settledFontStr;
+            let settledWidth = this._measureTextWithSpacing(ctx, w.word, letterSpacing);
+            let fitRatio = 1;
+            if (settledWidth > maxTextWidth) {
+                fitRatio = maxTextWidth / Math.max(1, settledWidth);
+                settledFontStr = `${italic ? 'italic ' : ''}${fontWeight} ${settledSize * fitRatio}px "${fontFamily}", ${fallbackFamily}`;
+                ctx.font = settledFontStr;
+                settledWidth = this._measureTextWithSpacing(ctx, w.word, letterSpacing);
             }
+            const baseFittedSize = settledSize * fitRatio;
+            const fontSize = baseFittedSize * entranceScale;
+            const fontStr = Math.abs(entranceScale - 1) < 0.002
+                ? settledFontStr
+                : `${italic ? 'italic ' : ''}${fontWeight} ${fontSize}px "${fontFamily}", ${fallbackFamily}`;
+            ctx.font = fontStr;
+            const width = Math.abs(entranceScale - 1) < 0.002
+                ? settledWidth
+                : this._measureTextWithSpacing(ctx, w.word, letterSpacing);
             const xOffsetPattern = [-0.38, 0, 0.42, -0.22];
+            const xOffset = group.length === 1 ? 0 : xOffsetPattern[localIndex % xOffsetPattern.length] * baseSize;
             return {
                 ...w,
+                localIndex,
+                isVisible: localIndex <= activeLocalIdx,
                 isActive,
                 localT,
                 eased,
                 fontSize,
                 fontStr,
                 width,
-                xOffset: xOffsetPattern[localIndex % xOffsetPattern.length] * baseSize,
-                // Reserve the complete visual height of each word before placing
-                // the next line. This keeps the deliberately large hero word
-                // from colliding with the smaller lead/trailing words.
-                advance: Math.max(baseSize * 0.5, fontSize * 0.92 + lineGap),
+                xOffset,
+                // Reserve settled visual height of each slot so hero/tail words never collide or jitter.
+                advance: Math.max(baseSize * 0.5, baseFittedSize * 0.92 + lineGap),
             };
         });
 
@@ -16503,13 +16717,17 @@ class ReelsCanvasRenderer {
         ctx.save();
         ctx.textBaseline = 'top';
         for (const item of layout) {
+            if (!item.isVisible) {
+                y += item.advance;
+                continue;
+            }
             ctx.font = item.fontStr;
             const drawX = cx - item.width / 2 + item.xOffset;
             const wordAlpha = item.isActive
-                ? (0.24 + 0.76 * item.eased)
+                ? (0.55 + 0.45 * item.eased)
                 : oldOpacity;
             const wordGlow = item.isActive
-                ? (0.35 + 0.65 * item.eased)
+                ? (0.55 + 0.45 * item.eased)
                 : Number(s.kinetic_old_glow_opacity ?? 0.62);
             const itemColor = (item.isActive && highlightEnabled && activeTextColor)
                 ? activeTextColor
