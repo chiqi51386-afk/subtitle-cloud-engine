@@ -3485,11 +3485,11 @@ function draw(canvas,style,t,lang,adj={},input){
  if(isNoel){
   const baseCfg=getNoelCfg(style,lang)||{}
   const effCues=input?.length?normalizeAdventCues(input,{lang,style}):null
-  if(effCues&&(t<effCues[0].start-.38||t>effCues.at(-1).end+.48))return
+  if(effCues?.length&&(t<effCues[0].start-.38||t>effCues.at(-1).end+.48))return
   let effInput=input?.length?input:null
   if(!effInput&&ov.text&&!style.png)effInput=buildTextCues(ov.text,Number(baseCfg.duration)||12)
   const normFamCues=effInput?.length?normalizeAdventCues(effInput,{lang,style}):null
-  if(normFamCues&&(t<normFamCues[0].start-.38||t>normFamCues.at(-1).end+.48))return
+  if(normFamCues?.length&&(t<normFamCues[0].start-.38||t>normFamCues.at(-1).end+.48))return
   const engineObj=isFamilyType(style)?FamilyType:NoelType
   engineObj.draw(target,{...baseCfg,language:lang,font:activeFam},t,ov,normFamCues)
   ctx.save();ctx.setTransform(1,0,0,1,0,0);ctx.translate(w*(.5+ov.dx/100),h*(.5+ov.dy/100));ctx.scale(ov.scale,ov.scale);ctx.drawImage(target,-w/2,-h/2);ctx.restore()

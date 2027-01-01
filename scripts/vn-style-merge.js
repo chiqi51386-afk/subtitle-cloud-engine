@@ -8,6 +8,8 @@
  * Pure ES Module — zero DOM globals, zero Node built-ins.
  */
 
+import { effectMetas } from './vtp-extensions.mjs';
+
 export const VIRTUAL_W = 1080;
 export const VIRTUAL_H = 1920;
 
@@ -38,6 +40,15 @@ export function detectFamilyId(itemOrStyle) {
   const idStr = String(itemOrStyle.id || '').trim().toUpperCase();
   if (kind === 'element' || idStr.startsWith('E-')) {
     return FAMILY_IDS.ELEMENT;
+  }
+
+  if (
+    style.schema === 'universal-overlay-style/1.0' &&
+    Array.isArray(style.layers) &&
+    style.layers.length > 0 &&
+    style.engine !== 'advent-1'
+  ) {
+    return FAMILY_IDS.VK_OVERLAY;
   }
 
   if (
@@ -90,7 +101,7 @@ export function detectFamilyId(itemOrStyle) {
  * Returns top-level booleans (`font, bold, italic, scale, dx, dy, lh, ls, tc, hc, stroke,
  * box, ov_w, ov_h, wrap_w, fade, anim, text`) plus `family`, `capabilities`, `reasons`, and `ranges`.
  */
-export function getParamCapabilities(item) {
+export function getParamCapabilities(item, opts = {}) {
   const family = detectFamilyId(item);
   const style = item?.style && typeof item.style === 'object' ? item.style : (item || {});
   const layers = Array.isArray(style.layers) ? style.layers.filter((l) => l && !l.disabled) : [];
@@ -117,7 +128,62 @@ export function getParamCapabilities(item) {
   };
   const reasons = {};
 
+  const resolveActiveFont = () => {
+    const raw = opts?.activeFont
+      || item?.adjustments?.font
+      || style?.params?.font
+      || style?.raw_style_params?.font_family
+      || (layers.find((l) => l.type === 'scroll' || l.type === 'textcard')?.font_family)
+      || style?.font
+      || item?.font_family
+      || '';
+    const key = String(raw).trim();
+    return MARIA19_FONT_KEY_TO_FAMILY[key] || key;
+  };
+
+  const finalizeCaps = (resolvedFamily) => {
+    const activeFont = resolveActiveFont();
+    const fontSingleWeight = Boolean(activeFont && isSingleWeightStaticFont(activeFont));
+    if (opts?.respectSingleWeightFont && caps.bold && fontSingleWeight) {
+      caps.bold = false;
+      reasons.bold = `当前字体（${activeFont}）仅含单字重静态文件，切换可变/多字重字体（如 League Spartan）可调粗细`;
+    }
+    return {
+      ...caps,
+      family: resolvedFamily,
+      activeFont,
+      fontSingleWeight,
+      capabilities: { ...caps },
+      reasons,
+      ranges: { lh: { min: 0.55, max: 2.4, step: 0.05 } },
+    };
+  };
+
+  // Self-declared VTP Extension capability contract (inverts control: template meta is the source of truth)
+  if (style.vtpEffect) {
+    const meta = style.vtpMeta || effectMetas?.[style.vtpEffect] || null;
+    if (Array.isArray(meta?.params)) {
+      const declared = new Set(meta.params);
+      for (const k of Object.keys(caps)) {
+        caps[k] = declared.has(k);
+        if (!caps[k]) reasons[k] = `VTP 模板 ${style.vtpEffect} 未声明此参数`;
+      }
+    } else {
+      caps.ov_w = false;
+      caps.ov_h = false;
+      caps.fade = false;
+      caps.anim = false;
+      reasons.ov_w = '仅滚动字幕覆层支持容器宽调节';
+      reasons.ov_h = '仅滚动字幕覆层支持容器高调节';
+      reasons.fade = '仅滚动字幕覆层支持上下羽化';
+      reasons.anim = 'VTP 扩展动效由脚本自身控制';
+    }
+    return finalizeCaps('vtp-extension');
+  }
+
   if (family === FAMILY_IDS.MARIA19) {
+    const m19Code = String(style.maria_code || style.code || style.selection || '').trim().toUpperCase();
+    const isCurvedO01 = m19Code === 'O01';
     caps.font = true;
     caps.bold = true;
     caps.italic = true;
@@ -131,11 +197,14 @@ export function getParamCapabilities(item) {
     caps.stroke = true;
     caps.wrap_w = true;
     caps.text = true;
-    caps.box = true;
+    caps.box = !isCurvedO01;
     caps.ov_w = false;
     caps.ov_h = false;
     caps.fade = false;
     caps.anim = false;
+    if (isCurvedO01) {
+      reasons.box = '弧形文字排版分支 (O01) 不绘制矩形文字底板';
+    }
     reasons.ov_w = '仅滚动字幕覆层支持容器宽调节';
     reasons.ov_h = '仅滚动字幕覆层支持容器高调节';
     reasons.fade = '仅滚动字幕覆层支持上下羽化';
@@ -185,16 +254,13 @@ export function getParamCapabilities(item) {
     reasons.fade = '仅滚动字幕覆层支持上下羽化';
     reasons.anim = 'AE 特效预设已烘焙专属动效曲线';
   } else if (family === FAMILY_IDS.ADVENT_CLASSIC) {
-    caps.bold = false;
-    caps.italic = false;
-    caps.box = false;
+    caps.bold = true;
+    caps.italic = true;
+    caps.box = true;
     caps.ov_w = false;
     caps.ov_h = false;
     caps.fade = false;
     caps.anim = false;
-    reasons.bold = 'Advent 电影引擎字重由模板烘焙锁定';
-    reasons.italic = 'Advent 电影引擎字形由模板烘焙锁定';
-    reasons.box = 'Advent 电影引擎不使用文字底框';
     reasons.ov_w = '仅滚动字幕覆层支持容器宽调节';
     reasons.ov_h = '仅滚动字幕覆层支持容器高调节';
     reasons.fade = '仅滚动字幕覆层支持上下羽化';
@@ -225,15 +291,7 @@ export function getParamCapabilities(item) {
     reasons.fade = '仅滚动字幕覆层支持上下羽化';
   }
 
-  return {
-    ...caps,
-    family,
-    capabilities: { ...caps },
-    reasons,
-    ranges: {
-      lh: { min: 0.55, max: 2.4, step: 0.05 },
-    },
-  };
+  return finalizeCaps(family);
 }
 
 export const MARIA19_FONT_KEY_TO_FAMILY = Object.freeze({
@@ -277,10 +335,15 @@ export function autoSplitMaria19SrtCues(srtCues, code = '', lang = 'vi') {
     }
 
     if (tokens.length <= maxWords && text.length <= maxChars) {
-      out.push({ start, end, text });
+      out.push({ ...rawCue, start, end, text });
       continue;
     }
 
+    // Keep original timed words attached to their own text and timestamps.
+    if (rawCue.words?.length) {
+      out.push({ ...rawCue, start, end, text });
+      continue;
+    }
     const gap = isKm ? '' : ' ';
     const estChunks = Math.max(
       2,
@@ -300,7 +363,7 @@ export function autoSplitMaria19SrtCues(srtCues, code = '', lang = 'vi') {
       if (chunkText) chunks.push(chunkText);
     }
     if (chunks.length <= 1) {
-      out.push({ start, end, text });
+      out.push({ ...rawCue, start, end, text });
       continue;
     }
 
@@ -392,15 +455,15 @@ export function resolveMaria19Config(styleObj = {}, adj = null, locale = 'vi', n
   }
   if (cfg.roll) {
     if (a.box === 0 || a.box === false || a.box === '0') {
-      cfg.opacity = 0.05;
-    } else if (a.bo != null && Number.isFinite(Number(a.bo))) {
-      cfg.opacity = clamp(Number(a.bo) / 100, 0.05, 0.95);
+      cfg.opacity = 0;
+    } else if (a.bo !== undefined && a.bo !== null && a.bo !== '' && Number.isFinite(Number(a.bo))) {
+      cfg.opacity = clamp(Number(a.bo) / 100, 0, 0.95);
     }
   } else {
     const boxOpt = parseOptBool(a.box);
     if (boxOpt !== null) cfg.boxOn = boxOpt;
-    if (a.bo != null && Number.isFinite(Number(a.bo))) {
-      cfg.bo = clamp(Math.round(Number(a.bo)), 5, 100);
+    if (a.bo !== undefined && a.bo !== null && a.bo !== '' && Number.isFinite(Number(a.bo))) {
+      cfg.bo = clamp(Math.round(Number(a.bo)), 0, 100);
     }
   }
   const srtCues = Array.isArray(opts?.srtCues) ? opts.srtCues.filter((c) => c && c.text) : null;
@@ -605,8 +668,8 @@ export function normalizeOverrides(raw = {}) {
     : (r.box === 1 || r.box === true || r.box === '1' ? 1 : 0);
   const boxStyle = String(r.box_style || 'connected_pill').trim();
   const bc = normalizeHexBare(r.bc);
-  const bo = r.bo != null && r.bo !== '' && Number.isFinite(Number(r.bo))
-    ? clamp(Math.round(Number(r.bo)), 5, 100)
+  const bo = r.bo !== undefined && r.bo !== null && r.bo !== '' && Number.isFinite(Number(r.bo))
+    ? clamp(Math.round(Number(r.bo)), 0, 100)
     : null;
   const br = r.br != null && r.br !== '' && Number.isFinite(Number(r.br))
     ? clamp(Math.round(Number(r.br)), 0, 36)
@@ -714,6 +777,11 @@ export const STATIC_SINGLE_WEIGHT_MAP = Object.freeze({
  * Clamp requested weight for single-TTF static font families so Skia never synthesizes faux-bold
  * or resolves a mismatched system weight while Browser uses its single registered TTF.
  */
+export function isSingleWeightStaticFont(fontFamily) {
+  const fam = String(fontFamily || '').split(',')[0].replace(/['"]/g, '').trim().toLowerCase();
+  return Boolean(fam && Object.prototype.hasOwnProperty.call(STATIC_SINGLE_WEIGHT_MAP, fam));
+}
+
 export function resolveStaticFontWeight(fontFamily, requestedWeight, clampUpperOnly = false) {
   const fam = String(fontFamily || '').split(',')[0].replace(/['"]/g, '').trim().toLowerCase();
   if (fam && Object.prototype.hasOwnProperty.call(STATIC_SINGLE_WEIGHT_MAP, fam)) {
@@ -814,6 +882,9 @@ export function mergeSubtitleStyleWithOverrides(baseRaw = {}, adj = null, defaul
   if (tcHex) {
     p.color_text = tcHex;
     p.text_gradient_enabled = false;
+    // Clear baked per-line color palettes so explicit user `tc` override always wins (restores when `tc` is cleared)
+    p.ph_line_colors = '';
+    p.line_colors = '';
     if (p.tw_revealed_text_color) p.tw_revealed_text_color = tcHex;
     if (p.fullpage_typewriter_body_color) p.fullpage_typewriter_body_color = tcHex;
     if (p.fullpage_typewriter_title_color) p.fullpage_typewriter_title_color = tcHex;
@@ -878,7 +949,7 @@ export function mergeSubtitleStyleWithOverrides(baseRaw = {}, adj = null, defaul
 
   // Background box override
   const bcHex = normalizeHexColor(adj.bc);
-  const boNum = adj.bo != null && adj.bo !== '' && Number.isFinite(Number(adj.bo)) ? clamp(Number(adj.bo), 20, 100) : null;
+  const boNum = adj.bo !== undefined && adj.bo !== null && adj.bo !== '' && Number.isFinite(Number(adj.bo)) ? clamp(Number(adj.bo), 0, 100) : null;
   const brNum = adj.br != null && adj.br !== '' && Number.isFinite(Number(adj.br)) ? clamp(Number(adj.br), 0, 36) : null;
   const boxOpt = adj.box === null || adj.box === undefined || adj.box === ''
     ? null
@@ -1081,7 +1152,7 @@ export function mergeOverlayStyleWithOverrides(styleObj, adj = null) {
   const strokeOn = parsedStroke !== null ? parsedStroke : (sw != null || sc ? true : null);
 
   const bc = normalizeHexColor(adj.bc);
-  const bo = adj.bo != null && adj.bo !== '' && Number.isFinite(Number(adj.bo)) ? clamp(Number(adj.bo), 20, 100) : null;
+  const bo = adj.bo !== undefined && adj.bo !== null && adj.bo !== '' && Number.isFinite(Number(adj.bo)) ? clamp(Number(adj.bo), 0, 100) : null;
   const br = adj.br != null && adj.br !== '' && Number.isFinite(Number(adj.br)) ? clamp(Number(adj.br), 0, 36) : null;
   const box = adj.box === null || adj.box === undefined || adj.box === ''
     ? (bc != null || bo != null || br != null ? true : null)
@@ -1145,12 +1216,18 @@ export function mergeOverlayStyleWithOverrides(styleObj, adj = null) {
       lay.body_color = tcHex;
       if (ltype === 'scroll') {
         lay.scroll_text_color = tcHex;
+        // Clear baked gradient string so user `tc` override is never shadowed by gradient fill
+        lay.scroll_text_gradient_colors = '';
+        lay.scroll_text_gradient_enabled = false;
       }
     }
     if (hcHex && ltype === 'scroll') {
       lay.highlight_color = hcHex;
       lay.active_color = hcHex;
       lay.scroll_tw_active_color = hcHex;
+      lay.scroll_highlight_color = hcHex;
+      lay.scroll_highlight_gradient_colors = '';
+      lay.scroll_highlight_gradient_enabled = false;
     }
 
     if (ltype === 'scroll') {

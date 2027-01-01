@@ -8,6 +8,7 @@
  * - Extreme Speed: Warm Render Daemon (--daemon-serve), FFmpeg :eval=init, libx264 -threads 0, <30ms --self-test.
  */
 import fs from 'node:fs';
+import { renderChromium } from './vtp-chromium.mjs';
 import os from 'node:os';
 import path from 'node:path';
 import vm from 'node:vm';
@@ -20,14 +21,16 @@ import { createRequire, enableCompileCache } from 'node:module';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { performance } from 'node:perf_hooks';
 import { Worker, isMainThread, parentPort, workerData } from 'node:worker_threads';
+import { createSkiaRenderHost, buildTimelinePlan, getEngineManifest, detectFamilyId, resolveCanonicalKhmerFont, prepareProjectPlan, prepareUnifiedPlan, drawVtpEffect } from './vtp-host-skia.mjs';
+import vtpEffects from './vtp-extensions.mjs';
 
 try { if (typeof enableCompileCache === 'function') enableCompileCache(); } catch {}
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
 
-const ENGINE_VERSION = '8.2.13';
-const ENGINE_SEQ = 80213;
+const ENGINE_VERSION = '8.2.14';
+const ENGINE_SEQ = 80214;
 const USER_AGENT = 'subtitle-cloud-engine/8.1';
 const DEFAULT_BASE_URL = 'https://vn-subtitle-cloud.fb-muse-dad32d.workers.dev';
 
@@ -1079,30 +1082,7 @@ function normalizeVnText(s) {
     .replace(/(?<!\p{L})Ki[\s\-]?tô(?!\p{L})/giu, 'Ki-tô');
 }
 
-function parseSrtToRawCues(srtText) {
-  const clean = String(srtText || '').replace(/^\uFEFF/, '').trim();
-  if (!clean) return [];
-  const toSec = (ts) => {
-    const [h, m, s] = ts.replace(',', '.').split(':');
-    return Number(h) * 3600 + Number(m) * 60 + parseFloat(s);
-  };
-  const cues = [];
-  for (const block of clean.split(/\r?\n\r?\n+/)) {
-    const rawLines = block.split(/\r?\n/).map((l) => l.replace(/\r$/, ''));
-    while (rawLines.length && rawLines[0] === '') rawLines.shift();
-    if (rawLines.length < 2) continue;
-    const ti = rawLines[1]?.includes('-->') ? 1 : (rawLines[0]?.includes('-->') ? 0 : -1);
-    if (ti < 0) continue;
-    const m = rawLines[ti].trim().match(/(\d+:\d+:\d+[,.]\d+)\s*-->\s*(\d+:\d+:\d+[,.]\d+)/);
-    if (!m) continue;
-    // Preserve raw leading/trailing spaces & pure-space cues so SRT Auto-Doctor can reconstruct word boundaries
-    const textRaw = rawLines.slice(ti + 1).join('\n');
-    if (textRaw.length > 0) {
-      cues.push({ start: toSec(m[1]), end: toSec(m[2]), text: textRaw, _timeUnit: 'sec' });
-    }
-  }
-  return cues;
-}
+import { parseSrtToRawCues, projectCues } from './vtp-project.mjs';
 
 const IGNORED_FONT_NAMES = new Set(['asset', 'sans-serif', 'serif', 'monospace', 'system-ui', 'arial', 'helvetica', 'times new roman']);
 const EMOJI_SYMBOL_RE = /[\p{Extended_Pictographic}\u2600-\u27BF\uFE0F]/u;
@@ -1662,6 +1642,16 @@ function createFrameRendererContext({
   renderer,
 }) {
   const frameByteLen = W * bandH * 4;
+  const vtpHost = createSkiaRenderHost({ locale: adventLang || 'vi' });
+  const { leadInSec: vtpLeadInSec, tailOutSec: vtpTailOutSec } = vtpHost.getTemporalPaddingSec(item);
+  const useVtpEffect = Boolean(item?.style?.vtpEffect);
+  const vtpEffectSourceCues = Array.isArray(adventInput) && adventInput.length ? adventInput : (Array.isArray(segments) ? segments : []);
+  const vtpEffectPlan = useVtpEffect
+    ? (item._vtpProjectPlan || prepareProjectPlan(item, vtpEffectSourceCues.length ? vtpEffectSourceCues : null, item?.adjustments || {}, {
+        locale: adventLang || 'vi',
+        duration: outputDuration,
+      }))
+    : null;
   const adventWrapTextLoop = Boolean(useAdvent && !adventInput?.length && item.adjustments?.text && !item.style?.png);
   const isStaticAdventPng = Boolean(useAdvent && item.style?.png);
   const lruMaxSlots = Math.max(6, Math.min(32, Math.floor((64 * 1024 * 1024) / Math.max(1, frameByteLen))));
@@ -1703,7 +1693,9 @@ function createFrameRendererContext({
 
     let frameStateKey = null;
 
-    if (useMaria19 && globalThis.Noel?.draw && maria19Cfg) {
+    if (useVtpEffect && vtpEffectPlan) {
+      drawVtpEffect({ canvas: curCanvas, item, plan: vtpEffectPlan, timeSec: t, effects: vtpEffects });
+    } else if (useMaria19 && globalThis.Noel?.draw && maria19Cfg) {
       if (maria19AnimatedParts) {
         const partFps = Math.max(1, Number(maria19PartFps) || 24);
         for (const [pk, anim] of Object.entries(maria19AnimatedParts)) {
@@ -1724,7 +1716,7 @@ function createFrameRendererContext({
       const m19Time = hasSrtCues ? Math.max(0, t) : (((t % dur) + dur) % dur);
       globalThis.Noel.draw(curCtx, m19Time, maria19Cfg, maria19MediaMap || {});
     } else if (useAdvent) {
-      if (allowCache && !adventWrapTextLoop && adventInput?.length && !item.style?.png && (t < adventInput[0].start - 0.22 || t > adventInput.at(-1).end + 0.22)) {
+      if (allowCache && !adventWrapTextLoop && adventInput?.length && !item.style?.png && (t < adventInput[0].start - vtpLeadInSec || t > adventInput.at(-1).end + vtpTailOutSec)) {
         return { empty: true, reused: false, buf: null };
       }
       if (allowCache && isStaticAdventPng) {
@@ -1738,17 +1730,17 @@ function createFrameRendererContext({
       if (segments.length > 0 && segCursor > 0 && (segments[segCursor]?.start || 0) > t) {
         segCursor = 0;
       }
-      while (segCursor < segments.length - 1 && (segments[segCursor].end || 0) < t) {
+      while (segCursor < segments.length - 1 && (segments[segCursor].end || 0) <= t) {
         segCursor++;
       }
       let activeSeg = null;
       let activeSegIdx = -1;
       const cand = segments[segCursor];
-      if (cand && t >= (cand.start || 0) && t <= (cand.end || 0)) {
+      if (cand && t >= (cand.start || 0) && t < (cand.end || 0)) {
         activeSeg = cand;
         activeSegIdx = segCursor;
       } else {
-        activeSegIdx = segments.findIndex((seg) => t >= (seg.start || 0) && t <= (seg.end || 0));
+        activeSegIdx = segments.findIndex((seg) => t >= (seg.start || 0) && t < (seg.end || 0));
         activeSeg = activeSegIdx >= 0 ? segments[activeSegIdx] : null;
       }
 
@@ -2150,7 +2142,7 @@ function isMaria19StyleItem(item) {
 }
 
 function shouldRenderOnFullCanvas({ useAdvent = false, useMaria19 = false, hasSoftCloudOverlay = false, item = null } = {}) {
-  return Boolean(useAdvent || useMaria19 || hasSoftCloudOverlay || isMaria19StyleItem(item));
+  return Boolean(useAdvent || useMaria19 || hasSoftCloudOverlay || isMaria19StyleItem(item) || item?.style?.vtpEffect);
 }
 
 function computeUniversalRoiBand({
@@ -2172,7 +2164,7 @@ function computeUniversalRoiBand({
   frameRenderer,
 }) {
   const fullResult = { bandY: 0, bandH: H, sampledMs: 0 };
-  if (hasPersistentBgEffects || useMaria19 || isMaria19StyleItem(item)) return fullResult;
+  if (hasPersistentBgEffects || useMaria19 || isMaria19StyleItem(item) || item?.style?.vtpEffect) return fullResult;
 
   if (!useAdvent && item.kind === 'overlay') {
     const activeOvs = (taskOverlays || []).filter((ov) => ov && !ov.disabled);
@@ -2284,7 +2276,7 @@ async function runProbeFrameMode({
   preProbeT = null,
   preProbeDecodePromise = null,
 }) {
-  const tProbe = Math.max(0, Math.min(outputDuration - 0.05, Number(args.probeFrame) || 1.0));
+  const tProbe = Math.max(0, Math.min(outputDuration - 0.05, Number(args.probeFrame ?? 1.0)));
   const probeOut = path.resolve(args.probeOut || args.out || './probe_frame.png');
   fs.mkdirSync(path.dirname(probeOut), { recursive: true });
 
@@ -2302,7 +2294,7 @@ async function runProbeFrameMode({
         'pipe:1',
       ], { timeoutMs: 8000, maxStdoutBytes: expectedBytes + 65536 });
 
-  frameRenderer.renderAtTimestamp(tProbe, { allowCache: false, forceFullCanvas: true });
+  await frameRenderer.renderAtTimestamp(tProbe, { allowCache: false, forceFullCanvas: true });
 
   const imgData = typeof canvasFull.data === 'function'
     ? canvasFull.data()
@@ -2743,7 +2735,7 @@ async function executeRenderJob(args, daemonCtx = null) {
   void buildRawOverridesFromArgs;
 
   // Concurrent startup pipeline: ffprobe + FFmpeg caps + Tier-1 API fetch + Skia + kernel (+ early probe decode)!
-  const preProbeT = isProbeMode ? Math.max(0, Number(args.probeFrame) || 1.0) : null;
+  const preProbeT = isProbeMode ? Math.max(0, Number(args.probeFrame ?? 1.0)) : null;
   const preProbeDecodePromise = isProbeMode
     ? spawnExecAsync('ffmpeg', [
         '-hide_banner', '-loglevel', 'error',
@@ -2892,9 +2884,10 @@ async function executeRenderJob(args, daemonCtx = null) {
     };
   }
 
-  // Headless In-Process Skia + Selective VideoKit Native Kernel / Advent / Maria19 Setup
-  const useMaria19 = isMaria19;
-  const useAdvent = !useMaria19 && item.style?.engine === 'advent-1';
+  // Headless In-Process Skia + Selective VideoKit Native Kernel / Advent / Maria19 / VTP Extension Setup
+  const useVtpEffect = Boolean(item.style?.vtpEffect);
+  const useMaria19 = !useVtpEffect && isMaria19;
+  const useAdvent = !useVtpEffect && !useMaria19 && item.style?.engine === 'advent-1';
   const isolatedFontMap = new Map();
   if (useAdvent && daemonCtx?.adventLoadedFontAliases) {
     for (const [k, v] of daemonCtx.adventLoadedFontAliases) isolatedFontMap.set(k, v);
@@ -2924,22 +2917,24 @@ async function executeRenderJob(args, daemonCtx = null) {
       : effStyle;
   }
 
-  const srtText = (args.srt && fs.existsSync(args.srt)) ? fs.readFileSync(args.srt, 'utf8') : '';
+  const srtText = args.srt ? fs.readFileSync(args.srt, 'utf8') : '';
   const detectTextScript = (txt) => (/[\u1780-\u17FF]/.test(String(txt || '')) ? 'km' : 'vi');
   if (!isKm && detectTextScript(`${srtText}\n${overrideText}`) === 'km') {
     isKm = true;
-    if (item.adjustments && typeof item.adjustments === 'object') {
-      item.adjustments.ls = 0;
-    }
+    const curF = String(vStyle?.font_family || item.style?.params?.font || item.font_family || '').trim();
+    const isAlreadyKm = /(?:khmer|battambang|koulen|moul|bayon|dangrek|kantumruy|santepheap|nokora|siemreap|chenla|suwannaphum|hanuman|content|taprom|freehand|fasthand|angkor|bokor|metal|preahvihear|odor|kdam|konkhmer)/i.test(curF);
+    const kmFam = isAlreadyKm
+      ? curF
+      : (useVtpEffect
+          ? resolveCanonicalKhmerFont(curF, item.style?.params?.kmFont || 'Kantumruy Pro')
+          : mapFontToKhmerLocal(curF));
+    if (!item.adjustments || typeof item.adjustments !== 'object') item.adjustments = {};
+    item.adjustments.ls = 0;
+    if (!isAlreadyKm) item.adjustments.font = kmFam;
     if (vStyle && typeof vStyle === 'object') {
       vStyle.letter_spacing = 0;
       vStyle.uppercase = false;
-      const curF = String(vStyle.font_family || '').trim();
-      if (!/(?:khmer|battambang|koulen|moul|bayon|dangrek|kantumruy|santepheap|nokora|siemreap|chenla|suwannaphum|hanuman|content|taprom|freehand|fasthand|angkor|bokor|metal|preahvihear|odor|kdam|konkhmer)/i.test(curF)) {
-        vStyle.font_family = /anton|oswald|bebas|impact|condensed|black|heavy/i.test(curF)
-          ? 'Koulen'
-          : (/script|hand|brush|pacifico|dancing|caveat|cursive/i.test(curF) ? 'Preahvihear' : 'Battambang');
-      }
+      if (!isAlreadyKm) vStyle.font_family = kmFam;
     }
   }
   const needsEmojiFallback = detectNeedsEmojiFallback({ overrideText, srtText, item, vStyle });
@@ -2989,7 +2984,32 @@ async function executeRenderJob(args, daemonCtx = null) {
       : normalizeVnText(txt)
   );
 
-  if (useMaria19) {
+  if (useVtpEffect) {
+    // Unified VTP Extension Pipeline: uses the EXACT same `prepareProjectPlan` as Web Preview & Culling Workbench.
+    // Never runs legacy VideoKit `smartSegmentation` or divergent font mapping.
+    adventLang = isKm ? 'km' : 'vi';
+    const effMeta = vtpEffects?.[item.style.vtpEffect]?.meta || item.style?.vtpMeta || null;
+    let rawVtpCues = null;
+    if (args.srt && fs.existsSync(args.srt)) {
+      rawVtpCues = parseSrtToRawCues(srtText);
+    } else if (overrideText) {
+      const cleanedOv = cleanCopy(overrideText);
+      rawVtpCues = [{ start: 0, end: Math.max(0.5, outputDuration), text: cleanedOv, _timeUnit: 'sec' }];
+    }
+    const vtpOverrides = {
+      ...(item.adjustments || {}),
+      ...(overrideText ? { text: cleanCopy(overrideText) } : {}),
+    };
+    const vtpPlan = prepareProjectPlan(item, rawVtpCues, vtpOverrides, {
+      locale: isKm ? 'km' : 'vi',
+      duration: outputDuration,
+      srtMode: effMeta?.srtMode || 'exact',
+      splitKhmerWords,
+    });
+    item._vtpProjectPlan = vtpPlan;
+    segments = vtpPlan.cues || [];
+    vStyle = { pos_x: 0.5, pos_y: 0.63 };
+  } else if (useMaria19) {
     // Load Maria19 Noel.js (local bundled vendor/maria19/Noel.js or cached from baseUrl)
     const localNoel = path.join(__dirname, 'vendor', 'maria19', 'Noel.js');
     const cachedNoel = path.join(CACHE_ROOT, 'vendor', 'maria19', 'Noel.js');
@@ -3175,7 +3195,7 @@ async function executeRenderJob(args, daemonCtx = null) {
         kind: item.kind === 'overlay' ? 'overlay' : 'subtitle',
         splitKhmerWords,
       });
-      adventInput = healed.length ? healed : null;
+      adventInput = healed.length ? buildTimelinePlan(healed, adventLang).cues : null;
     }
     vStyle = { pos_x: 0.5, pos_y: 0.533 };
   } else if (item.kind === 'overlay') {
@@ -3190,10 +3210,11 @@ async function executeRenderJob(args, daemonCtx = null) {
 
     if (args.srt && fs.existsSync(args.srt)) {
       const parsed = parseSrtToRawCues(fs.readFileSync(args.srt, 'utf8'));
-      overlayCues = styleMergeMod.autoHealSrtCues(parsed, {
+      const healedOv = styleMergeMod.autoHealSrtCues(parsed, {
         kind: 'overlay',
         splitKhmerWords,
       });
+      overlayCues = healedOv.length ? buildTimelinePlan(healedOv, isKm ? 'km' : 'vi').cues : [];
     }
     const joinedBody = overlayCues.length > 0
       ? overlayCues.map((c) => c.text).join('\n')
@@ -3279,6 +3300,7 @@ async function executeRenderJob(args, daemonCtx = null) {
     }
     const joiner = globalThis.ReelsLocaleText?.getJoiner?.(rawCues.map((c) => c.text).join('')) ?? ' ';
     fullScript = rawCues.map((c) => c.text).join(joiner);
+    segments = buildTimelinePlan(segments, isKm ? 'km' : 'vi').cues;
     fullRenderer.setContextSegments(segments, fullScript);
   }
 
@@ -3374,7 +3396,21 @@ async function executeRenderJob(args, daemonCtx = null) {
   const steadyInDur = (animInType !== 'none') ? (Number(vStyle?.anim_in_duration) || 0.32) : 0;
   const steadyOutDur = (animOutType !== 'none') ? (Number(vStyle?.anim_out_duration) || 0.25) : 0;
 
-  // Probe-frame mode (<0.35s)
+  // Default Linux/CLI renderer = fast zero-browser Skia Canvas (@napi-rs/canvas).
+  // Opt-in Chromium capture remains available via VTP_RENDERER=chromium for special DOM/WebGL or pixel-audit jobs.
+  const browserMode = process.env.VTP_RENDERER === 'chromium';
+  const [fpsN,fpsD=1] = String(meta.renderFpsExpr).split('/').map(Number);
+  const browserJob = browserMode && {
+    item: {id:item.id,kind:item.kind,style:item.style,font_family:item.font_family},
+    overrides: {...item.adjustments,...(overrideText ? {text:cleanCopy(overrideText)} : {})},
+    locale:isKm?'km':'vi',width:W,height:H,duration:outputDuration,offset:meta.startOffsetSec||0,
+    num:fpsN||fps,den:fpsD||1,count:totalFrames,cacheRoot:CACHE_ROOT,fontFiles:registeredFontsList,
+    cues:args.srt ? parseSrtToRawCues(srtText) : null,
+    aliases:useMaria19?globalThis.Noel.fonts:{},animations:maria19AnimatedParts,
+    stills:useMaria19?Object.keys(maria19MediaMap):[],
+  };
+
+  // Probe and full output request pixels from exactly the same page.
   if (isProbeMode) {
     const probeCtx = createFrameRendererContext({
       napi, item, useAdvent, useMaria19, maria19Cfg, maria19MediaMap, maria19AnimatedParts, maria19PartFps: meta.renderFps, adventLang, adventAdj, adventInput, vStyle, segments,
@@ -3388,12 +3424,18 @@ async function executeRenderJob(args, daemonCtx = null) {
     return await runProbeFrameMode({
       napi, args, item, useAdvent, vStyle, W, H, designW, designH, outputDuration,
       needsEvenPad: meta.needsEvenPad, daemonWarm: Boolean(daemonCtx), canvasFull,
-      frameRenderer: probeCtx, preProbeT, preProbeDecodePromise,
+      frameRenderer: browserMode ? {
+        renderAtTimestamp: t => renderChromium({...browserJob,count:1,times:[t]}, data=>{
+          const img = fullCtx.createImageData(W,H);
+          img.data.set(data);
+          fullCtx.putImageData(img,0,0);
+        }),
+      } : probeCtx, preProbeT, preProbeDecodePromise,
     });
   }
 
   // Startup check for zero-unpremultiply canvas.data() + overlay alpha=premultiplied
-  const usePremultipliedData = checkPremultipliedCanvasData(napi, ffmpegCaps);
+  const usePremultipliedData = !browserMode && checkPremultipliedCanvasData(napi, ffmpegCaps);
 
   // 2ms Pre-Sampled Universal Tight Y-Band ROI Cropping (full-frame on Maria19 multi-layer templates)
   const preSampleCtx = createFrameRendererContext({
@@ -3405,7 +3447,7 @@ async function executeRenderJob(args, daemonCtx = null) {
     steadyInDur, steadyOutDur, canvasFull, targetCanvas: canvasFull,
     targetCtx: fullCtx, renderer: fullRenderer,
   });
-  const roi = computeUniversalRoiBand({
+  const roi = browserMode ? {bandY:0,bandH:H,sampledMs:0} : computeUniversalRoiBand({
     item, useAdvent, useMaria19, vStyle, segments, adventInput, overlayCues, taskOverlays,
     hasPersistentBgEffects, hasSoftCloudOverlay, canvasFull, W, H, designH,
     outputDuration, frameRenderer: preSampleCtx,
@@ -3477,7 +3519,7 @@ async function executeRenderJob(args, daemonCtx = null) {
 
   let numWorkers = 1;
   const workersFlag = String(args.workers || 'auto').trim().toLowerCase();
-  if (useMaria19) {
+  if (useMaria19 || useVtpEffect) {
     numWorkers = 1;
   } else if (workersFlag === 'auto') {
     if (!isProbeMode && totalFrames >= 180 && cpuCount >= 4 && needsTimeVarying) {
@@ -3497,7 +3539,20 @@ async function executeRenderJob(args, daemonCtx = null) {
   let lruSlotsUsed = 0;
   let sawVisiblePixel = false;
 
-  if (numWorkers >= 2) {
+  if (browserMode) {
+    numWorkers=1;
+    try {
+      await renderChromium(browserJob, async (data, index, visible) => {
+        if (visible) sawVisiblePixel=true;
+        else emptyFramesFast++;
+        await writeStreamChunk(ffProc.stdin,data,()=>ffInputErr);
+      });
+    } catch(e) {
+      ffProc.stdin.destroy();
+      ffProc.kill();
+      throw new Error('VTP capture failed: '+e.message+' '+ffStderr);
+    }
+  } else if (numWorkers >= 2) {
     // Strip non-JSON-safe circular refs before posting workerData
     const cleanOverlays = taskOverlays.map((ov) => {
       if (!ov || typeof ov !== 'object') return ov;
@@ -3612,16 +3667,18 @@ async function executeRenderJob(args, daemonCtx = null) {
   }
 
   // Guard #5: Canary Non-Empty Pixel Gate
-  const hasActiveRenderTarget = useMaria19
+  const hasActiveRenderTarget = useVtpEffect
+    ? (!segments.length || segments.some((seg) => (Number(seg.end) || 0) >= 0 && (Number(seg.start) || 0) <= outputDuration))
+    : (useMaria19
     ? Boolean(maria19Cfg)
     : (useAdvent
     ? Boolean(item.style?.png || adventInput?.some((c) => (Number(c.end) || 0) >= 0 && (Number(c.start) || 0) <= outputDuration) || (!adventInput?.length && item.adjustments?.text))
     : (item.kind === 'overlay'
       ? ((!overlayCues.length || overlayCues.some((c) => (Number(c.end) || 0) + 0.8 >= 0 && (Number(c.start) || 0) - 0.35 <= outputDuration))
         && taskOverlays.some((ov) => ov && !ov.disabled && (ov.type === 'scroll' || ((parseFloat(ov.end ?? 9999) >= 0) && (parseFloat(ov.start ?? 0) <= outputDuration)))))
-      : segments.some((seg) => (Number(seg.end) || 0) >= 0 && (Number(seg.start) || 0) <= outputDuration)));
+      : segments.some((seg) => (Number(seg.end) || 0) >= 0 && (Number(seg.start) || 0) <= outputDuration))));
   const renderedActiveFrames = totalFrames - emptyFramesFast;
-  if (hasActiveRenderTarget && (renderedActiveFrames <= 0 || !sawVisiblePixel)) {
+  if (!(browserMode && browserJob.cues?.length===0) && hasActiveRenderTarget && (renderedActiveFrames <= 0 || !sawVisiblePixel)) {
     try { if (args.out && fs.existsSync(args.out)) fs.unlinkSync(args.out); } catch {}
     throw new Error(
       `Canary Gate Failed: 0 visible subtitle pixels were rendered across ${totalFrames} frames — check SRT timestamps vs video duration (${outputDuration}s) or style opacity`
@@ -3642,7 +3699,7 @@ async function executeRenderJob(args, daemonCtx = null) {
 
   return {
     ok: true,
-    mode: 'videokit_skia_lossless',
+    mode: browserMode ? 'vtp_chromium' : 'videokit_skia_lossless',
     engine_version: ENGINE_VERSION,
     remote_engine_seq: item._remoteEngineSeq ?? undefined,
     encoder: ffmpegCaps.h264_nvenc ? 'h264_nvenc' : ffmpegCaps.h264_videotoolbox ? 'h264_videotoolbox' : 'libx264',

@@ -48,8 +48,8 @@ function draw(c,time,o,media={}){
  if(cues){
   let activeIdx=-1,prevIdx=-1
   for(let idx=0;idx<cues.length;idx++){
-   if(t>=cues[idx].start&&t<=cues[idx].end){activeIdx=idx;break}
-   if(t>cues[idx].end)prevIdx=idx
+   if(t>=cues[idx].start&&t<cues[idx].end){activeIdx=idx;break}
+   if(t>=cues[idx].end)prevIdx=idx
   }
   srtActiveCue=activeIdx
   if(activeIdx>=0){

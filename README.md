@@ -1,4 +1,4 @@
-# 字幕云引擎 (`subtitle-cloud-engine` v8.2.13)
+# 字幕云引擎 (`subtitle-cloud-engine` v8.2.14)
 
 Unified cross-platform headless Linux / macOS / Windows thin-client CLI and Skia + FFmpeg rendering engine. Works across any compatible Subtitle Cloud server library via `--server <origin>`:
 - **Server A (Vietnamese Library)**: https://vn.vnsubvault.com
@@ -57,6 +57,7 @@ node bin/sub-cloud.mjs update --server <origin>
 ## Architecture & Security
 
 - **Single Server Source of Truth**: Templates, fonts (including `NotoEmoji-Bold.ttf` fallback), transparent `.webm` elements, and `.md` skills are fetched live from `--server` / `--base-url` (with optional `VN_SUB_TOKEN` / `--token` `X-Team-Token` support) and cached atomically under `~/.cache/subtitle-cloud-engine`.
+- **Subtitle renderer**: Install Chrome or Chromium. Set `VTP_CHROME` to a fixed browser binary for reproducible exports. `VTP_RENDERER=skia` opts into legacy rendering without browser parity.
 - **Warm Render Daemon**: Keeps `@napi-rs/canvas`, `vk-kernel`, and registered fonts warm in memory over Unix domain socket (Linux/macOS) or authenticated loopback TCP (Windows) with a 10-minute idle timeout.
 - **Ed25519 Signed Kernel Auto-Update**: Kernel bundles from `/api/v1/engine/latest` are verified against `lib/public-key.mjs` (`Ed25519` + `SHA-256` + monotonic `engine_seq` anti-rollback + `--self-test` canary check before atomic switch).
 - **Headless Linux Video Guards**: Auto-corrects portrait `displaymatrix` rotation (`±90°/270°`), HDR HLG/PQ tonemapping (`zscale` + `tonemap`), odd-dimension even padding + `start_time` sync, Emoji fallback font registration, and non-empty pixel canary verification.
