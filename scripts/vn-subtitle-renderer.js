@@ -8,7 +8,7 @@
 import {
   buildBrowserFontFaceSpecs,
   mergeSubtitleStyleWithOverrides,
-} from './vn-style-merge.js?v=8.2.21';
+} from './vn-style-merge.js?v=8.2.22';
 
 export const FONT_ZH_NAMES = {
   "Alfa Slab One": "厚重海报粗砖体 (Alfa Slab)",

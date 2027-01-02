@@ -1,6 +1,6 @@
 {
   "name": "subtitle-cloud-engine",
-  "version": "8.2.21",
+  "version": "8.2.22",
   "type": "module",
   "bin": {
     "sub-cloud": "./bin/sub-cloud.mjs"

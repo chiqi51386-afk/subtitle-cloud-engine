@@ -514,11 +514,8 @@ var meta7 = {
 };
 function draw7(input) {
   if (!input.state.cue) return;
-  const { c, cur, q, a, b, style, p, hasFsOverride, scaleFs, lhMul, lines, g, fit, font, width, line, poly: poly3, grad: grad4 } = setup(input, "#fffbed", "#ffe563");
+  const { c, cur, q, a, b, strokeOn, strokeCol, swMul, hasFsOverride, scaleFs, lhMul, lines, g, fit, font, width, line, poly: poly3, grad: grad4 } = setup(input, "#fffbed", "#ffe563");
   const rows = lines(cur.text, 96, 894);
-  const strokeOn = p?.stroke_on !== void 0 ? Boolean(p.stroke_on) : style ? style.strokeOn !== false : true;
-  const strokeCol = p?.sc && style?.strokeColor ? style.strokeColor : "#761837";
-  const swMul = p?.sw !== void 0 ? Math.max(0.25, Number(p.sw) / 6) : 1;
   function outline(s, sz, col) {
     font(sz);
     if (strokeOn) {
