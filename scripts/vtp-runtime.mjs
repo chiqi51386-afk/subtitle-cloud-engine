@@ -1072,6 +1072,34 @@ export const VtpKit = Object.freeze({
   },
 });
 
+/**
+ * Single canonical sparse parameter merger for VTP templates (`templateDefaults -> savedPreset -> explicitOverrides`).
+ * Omitted / undefined fields inherit lower layers; explicit `0`, `1`, `false` always override cleanly.
+ */
+export function resolveEffectiveVtpParams(templateDefaults = {}, savedPreset = null, explicitOverrides = null) {
+  const out = {};
+  const applyLayer = (layer, { isBase = false } = {}) => {
+    if (!layer || typeof layer !== 'object') return;
+    for (const key of Object.keys(layer)) {
+      if (key === 'hasChanges' || key.startsWith('_')) continue;
+      const val = layer[key];
+      if (val === undefined || val === null) continue;
+      // Ignore empty-string filler for `font` / `text` from legacy dense normalizers unless explicitly reset
+      if (!isBase && val === '' && (key === 'font' || key === 'text' || key === 'anim')) continue;
+      out[key] = val;
+    }
+  };
+  applyLayer(templateDefaults, { isBase: true });
+  applyLayer(savedPreset);
+  applyLayer(explicitOverrides);
+  for (const key of ['tc', 'hc', 'bc', 'sc']) {
+    if (typeof out[key] === 'string' && /^[0-9a-f]{6}$/i.test(out[key])) {
+      out[key] = '#' + out[key].toUpperCase();
+    }
+  }
+  return out;
+}
+
 export function drawVtpEffect({ canvas, item, plan, timeSec, effects }) {
   const effectId = item?.style?.vtpEffect;
   if (!effectId || !canvas) return false;
@@ -1084,12 +1112,7 @@ export function drawVtpEffect({ canvas, item, plan, timeSec, effects }) {
     throw new Error('Invalid VTP effect entry ' + effectId);
   }
   const c = canvas.getContext('2d');
-  const params = { ...(item.style?.params || {}), ...(plan?.adj || {}) };
-  for (const key of ['tc', 'hc', 'bc', 'sc']) {
-    if (typeof params[key] === 'string' && /^[0-9a-f]{6}$/i.test(params[key])) {
-      params[key] = '#' + params[key];
-    }
-  }
+  const params = resolveEffectiveVtpParams(item.style?.params || {}, plan?.savedPreset || null, plan?.adj || null);
   const locale = plan?.locale || 'vi';
   const explicit = Boolean(plan?.explicit);
   let rows;
@@ -1152,6 +1175,7 @@ export const VtpRuntime = Object.freeze({
   prepareProjectPlan,
   prepareUnifiedPlan,
   renderUnifiedFrame,
+  resolveEffectiveVtpParams,
   drawVtpEffect,
   buildCharTimeline,
   buildTimelinePlan,

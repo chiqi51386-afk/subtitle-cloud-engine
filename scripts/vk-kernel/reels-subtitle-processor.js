@@ -220,9 +220,15 @@ function wrapTextByPixelWidth(text, maxWidthPx, fontOpts) {
  * @param {number} minDur - 合并后最低时长(秒)
  * @returns {Array} 合并后的 segments
  */
-function mergeShortSegments(segments, shortDur = 0.35, maxGap = 0.25, minDur = 0.25) {
+function mergeShortSegments(segments, shortDur = 0.35, maxGap = 0.25, minDur = 0.25, maxMergedWords = 0) {
     const segs = segments.slice().sort((a, b) => (a.start || 0) - (b.start || 0));
     const endsWithSentencePunct = (txt) => /[.!?。！？\u17D4\u17D5]+['"\u201D\u2019）)】\]》」]*$/.test(String(txt || '').trim());
+    const segWordCount = (seg) => (
+        Array.isArray(seg?.words) && seg.words.length > 0
+            ? seg.words.length
+            : String(seg?.text || '').trim().split(/\s+/).filter(Boolean).length
+    );
+    const hardWordCap = maxMergedWords > 0 ? Math.max(maxMergedWords + 2, 6) : 12;
     let i = 0;
     while (i < segs.length) {
         const s = segs[i].start;
@@ -230,20 +236,21 @@ function mergeShortSegments(segments, shortDur = 0.35, maxGap = 0.25, minDur = 0
         if (typeof s !== 'number' || typeof e !== 'number') { i++; continue; }
         const dur = e - s;
         if (dur >= shortDur) { i++; continue; }
+        const curWords = segWordCount(segs[i]);
 
         let bestIdx = null;
         let bestGap = null;
 
-        // 尝试右邻 (若当前片段已经是句尾标点结束，则绝不跨越句号合并到下一句)
-        if (i + 1 < segs.length && !endsWithSentencePunct(segs[i].text)) {
+        // 尝试右邻 (若当前片段已经是句尾标点结束，或合并后超出词数上限，则绝不合并)
+        if (i + 1 < segs.length && !endsWithSentencePunct(segs[i].text) && (curWords + segWordCount(segs[i + 1]) <= hardWordCap)) {
             const rs = segs[i + 1].start;
             if (typeof rs === 'number') {
                 const gapR = rs - e;
                 if (gapR <= maxGap) { bestIdx = i + 1; bestGap = gapR; }
             }
         }
-        // 尝试左邻 (选更近的；若左邻已经是句尾标点结束，则绝不跨越句号合并到上一句)
-        if (i - 1 >= 0 && !endsWithSentencePunct(segs[i - 1].text)) {
+        // 尝试左邻 (选更近的；若左邻已经是句尾标点结束，或合并后超出词数上限，则绝不合并)
+        if (i - 1 >= 0 && !endsWithSentencePunct(segs[i - 1].text) && (curWords + segWordCount(segs[i - 1]) <= hardWordCap)) {
             const le = segs[i - 1].end;
             if (typeof le === 'number') {
                 const gapL = s - le;
@@ -639,8 +646,9 @@ function smartSegmentation(segments, style, videoW = 1920, audioDur = null) {
     // 步骤3：按样式分段
     let result = resegmentWordsByStyle(allWords, style, videoW);
 
-    // 步骤4：合并短片段
-    result = mergeShortSegments(result, 0.35, 0.25, 0.25);
+    // 步骤4：合并短片段（严格受 max_words_per_segment 上限约束，防止长句/短底片塌缩成整屏文字墙）
+    const maxMergedW = Math.max(0, parseInt(style?.max_words_per_segment, 10) || 0);
+    result = mergeShortSegments(result, 0.35, 0.25, 0.25, maxMergedW);
 
     return result;
 }

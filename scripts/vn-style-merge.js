@@ -692,7 +692,7 @@ export function normalizeOverrides(raw = {}) {
     box !== null || bc !== null || bo !== null || br !== null || anim !== 'default' || aeScrollMode || text
   );
 
-  return {
+  const res = {
     font,
     ...(bold !== null ? { bold } : {}),
     ...(italic !== null ? { italic } : {}),
@@ -715,6 +715,72 @@ export function normalizeOverrides(raw = {}) {
     ...(text ? { text } : {}),
     hasChanges,
   };
+  // Attach non-enumerable sparse view of explicitly provided keys so VTP & Worker never clobber template defaults
+  const hasRaw = (k) => Object.prototype.hasOwnProperty.call(r, k) && r[k] !== undefined && r[k] !== null && r[k] !== '';
+  const sparse = {};
+  for (const k of [
+    'font', 'bold', 'italic', 'scale', 'dx', 'dy', 'pos_x', 'pos_y', 'align',
+    'wrap_w', 'wrap_lines', 'max_words', 'tc', 'hc', 'lh', 'ls', 'ov_w', 'ov_h',
+    'feather_on', 'feather_top_on', 'feather_bottom_on', 'stroke_on', 'sw', 'sc',
+    'box', 'box_style', 'bc', 'bo', 'br', 'anim', 'ae_scroll_mode', 'text',
+  ]) {
+    if (!hasRaw(k)) continue;
+    const v = res[k];
+    if (v !== undefined && v !== null && (k !== 'font' || v !== '')) {
+      sparse[k] = v;
+    } else if (k === 'ov_w') {
+      sparse[k] = ovW;
+    } else if (k === 'ov_h') {
+      sparse[k] = ovH;
+    }
+  }
+  Object.defineProperty(res, '_sparse', { value: sparse, enumerable: false, configurable: true });
+  return res;
+}
+
+/**
+ * Sparse override normalizer — preserves key presence so omitted fields inherit template defaults
+ * while explicit `0`, `1`, `false` values are preserved losslessly across Web, Workbench, Worker, and Linux CLI.
+ */
+export function normalizeSparseOverrides(raw = {}) {
+  const r = raw && typeof raw === 'object' ? raw : {};
+  const has = (k) => Object.prototype.hasOwnProperty.call(r, k) && r[k] !== undefined && r[k] !== null && r[k] !== '';
+  const full = normalizeOverrides(r);
+  const out = {};
+
+  if (has('font') && full.font) out.font = full.font;
+  if (has('bold') && full.bold !== undefined) out.bold = full.bold;
+  if (has('italic') && full.italic !== undefined) out.italic = full.italic;
+  if (has('scale')) out.scale = full.scale;
+  if (has('dx')) out.dx = full.dx;
+  if (has('dy')) out.dy = full.dy;
+  if (has('pos_x') && full.pos_x !== undefined) out.pos_x = full.pos_x;
+  if (has('pos_y') && full.pos_y !== undefined) out.pos_y = full.pos_y;
+  if (has('align') && full.align) out.align = full.align;
+  if (has('wrap_w') && full.wrap_w !== undefined) out.wrap_w = full.wrap_w;
+  if (has('wrap_lines') && full.wrap_lines !== undefined) out.wrap_lines = full.wrap_lines;
+  if (has('max_words') && full.max_words !== undefined) out.max_words = full.max_words;
+  if (has('tc') && full.tc !== undefined) out.tc = full.tc;
+  if (has('hc') && full.hc !== undefined) out.hc = full.hc;
+  if (has('lh')) out.lh = full.lh;
+  if (has('ls')) out.ls = full.ls;
+  if (has('ov_w')) out.ov_w = full.ov_w ?? 1;
+  if (has('ov_h')) out.ov_h = full.ov_h ?? 1;
+  if (has('feather_on') && full.feather_on !== undefined) out.feather_on = full.feather_on;
+  if (has('feather_top_on') && full.feather_top_on !== undefined) out.feather_top_on = full.feather_top_on;
+  if (has('feather_bottom_on') && full.feather_bottom_on !== undefined) out.feather_bottom_on = full.feather_bottom_on;
+  if (has('stroke_on') && full.stroke_on !== null) out.stroke_on = full.stroke_on;
+  if (has('sw') && full.sw !== null) out.sw = full.sw;
+  if (has('sc') && full.sc !== null) out.sc = full.sc;
+  if (has('box') && full.box !== null) out.box = full.box;
+  if (has('box_style') && full.box_style) out.box_style = full.box_style;
+  if (has('bc') && full.bc !== null) out.bc = full.bc;
+  if (has('bo') && full.bo !== null) out.bo = full.bo;
+  if (has('br') && full.br !== null) out.br = full.br;
+  if (has('anim')) out.anim = full.anim;
+  if (has('ae_scroll_mode') && full.ae_scroll_mode) out.ae_scroll_mode = full.ae_scroll_mode;
+  if (has('text') && full.text) out.text = full.text;
+  return out;
 }
 
 export const STATIC_SINGLE_WEIGHT_MAP = Object.freeze({

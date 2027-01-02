@@ -11053,13 +11053,16 @@ class ReelsCanvasRenderer {
                     const dynPad = s.high_padding || 4;
                     const dynOffY = s.high_offset_y || 0;
                     const effectiveBoxScale = dynamicWordScale * (isHighlightZoom ? highlightScaleFactor : 1.0);
+                    const gTopScaled = (s.use_box && lineGlyphBounds[i]) ? (lineGlyphBounds[i].top * lineScale) : 0;
+                    const gBotScaled = (s.use_box && lineGlyphBounds[i]) ? (lineGlyphBounds[i].bottom * lineScale) : lineHScaled;
+                    const dynContentH = Math.max(1, gBotScaled - gTopScaled);
                     let boxX = drawX - dynPad * effectiveBoxScale;
-                    let boxY = y - dynPad * effectiveBoxScale + dynOffY;
+                    let boxY = y + gTopScaled - dynPad * effectiveBoxScale + dynOffY;
                     let boxW = (wordW * lineScale + dynPad * 2) * effectiveBoxScale;
-                    let boxH = (lineHScaled + dynPad * 2) * effectiveBoxScale;
+                    let boxH = (dynContentH + dynPad * 2) * effectiveBoxScale;
                     if (effectiveBoxScale !== 1.0) {
                         boxX = wordCenterX - boxW / 2;
-                        boxY = wordCenterY - boxH / 2 + dynOffY;
+                        boxY = (y + gTopScaled + dynContentH / 2) - boxH / 2 + dynOffY;
                     }
 
                     if (s.dyn_box_anim && anim) {
