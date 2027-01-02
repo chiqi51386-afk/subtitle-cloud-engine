@@ -1,0 +1,11 @@
+node_modules/
+.env
+.env.*
+*.log
+__pycache__/
+.DS_Store
+Thumbs.db
+skills/*
+!skills/vtp-subtitle-author/
+!skills/vtp-subtitle-author/SKILL.md
+USAGE_GUIDE.md
