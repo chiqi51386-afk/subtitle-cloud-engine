@@ -1,7 +1,7 @@
-import effects from './vtp-extensions.mjs?v=8.2.19';
-import { resolveTimelineAt } from './vtp-runtime.mjs?v=8.2.19';
-import { projectCues } from './vtp-project.mjs?v=8.2.19';
-import { collectOverlayFonts } from './vn-overlay-renderer.js?v=8.2.19';
+import effects from './vtp-extensions.mjs?v=8.2.20';
+import { resolveTimelineAt } from './vtp-runtime.mjs?v=8.2.20';
+import { projectCues } from './vtp-project.mjs?v=8.2.20';
+import { collectOverlayFonts } from './vn-overlay-renderer.js?v=8.2.20';
 /**
  * BrowserRenderHost (IRenderHost implementation for Web Gallery, Inspector & Culling Workbench)
  * Unifies font preloading, clearRect pre-draw guard, viewport-gated ~16fps animation,
@@ -17,7 +17,7 @@ import {
   invalidatePreviewCaches,
   releaseCanvasRendererSlot,
   resolveMaria19Config,
-} from './vk-kernel-bridge.js?v=8.2.19';
+} from './vk-kernel-bridge.js?v=8.2.20';
 
 import {
   prepareProjectPlan,
@@ -26,7 +26,7 @@ import {
   drawVtpEffect,
   createDemoFixture,
   FAMILY_IDS,
-} from './vtp-runtime.mjs?v=8.2.19';
+} from './vtp-runtime.mjs?v=8.2.20';
 
 export class BrowserRenderHost {
   constructor({ locale = 'vi', fontsMap = {}, maria19Imgs = new Map() } = {}) {

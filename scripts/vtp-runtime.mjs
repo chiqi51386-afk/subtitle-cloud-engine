@@ -640,11 +640,20 @@ export function normalizeAdventAdj(adj = {}, baseAdj = null) {
 
 export function createDemoFixture(locale = 'vi', itemOrStyle = null) {
   const isKm = locale === 'km';
-  const rawText = isKm
-    ? 'ព្រះយេស៊ូស្រឡាញ់អ្នក\nសុខសាន្តជានិច្ច'
-    : 'Chúa Giê-su yêu thương bạn\nBình an luôn ở cùng';
-  const text = String(itemOrStyle?.demo_text || itemOrStyle?.sample_text || rawText).trim();
-  return buildTimelinePlan([{ start: 0.0, end: 3.6, text }], isKm ? 'km' : 'vi').cues;
+  const custom = String(itemOrStyle?.demo_text || itemOrStyle?.sample_text || '').trim();
+  if (custom) {
+    return buildTimelinePlan([{ start: 0.0, end: 3.6, text: custom }], isKm ? 'km' : 'vi').cues;
+  }
+  const rows = isKm
+    ? [
+        { start: 0.0, end: 1.8, text: 'ព្រះយេស៊ូស្រឡាញ់អ្នក' },
+        { start: 1.8, end: 3.6, text: 'សុខសាន្តជានិច្ចនឹងអ្នក' },
+      ]
+    : [
+        { start: 0.0, end: 1.8, text: 'Chúa luôn ở bên con!' },
+        { start: 1.8, end: 3.6, text: 'Bình an luôn ở cùng.' },
+      ];
+  return buildTimelinePlan(rows, isKm ? 'km' : 'vi').cues;
 }
 
 const customAdapters = new Map();

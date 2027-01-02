@@ -2623,89 +2623,102 @@ function draw20(env) {
   const idx = state.cueIndex % 4;
   const [a, b, d] = splitBalancedLines2(text, 3, style);
   const key = `pane|${idx}|${a}|${b}|${d}|${style.fontCss}|${params?.fs ?? ""}|${params?.tc ?? ""}|${params?.hc ?? ""}|${params?.sc ?? ""}|${params?.sw ?? ""}|${params?.stroke ?? ""}|${params?.bold ?? ""}|${params?.font ?? ""}|${params?.wrap_w ?? ""}|${params?.ls ?? ""}|${lhMul.toFixed(2)}`;
-  const panel = saved(key, () => off(1200, 740, (oc) => {
-    oc.translate(600, 370);
-    oc.scale(2, 2);
-    const palettes = [
-      ["#0068ad", "#074684", "#132859"],
-      ["#b52e62", "#791646", "#381450"],
-      ["#008988", "#135169", "#122442"],
-      ["#346ed7", "#432a90", "#301655"]
-    ];
-    const color = palettes[idx];
-    const rim = grad2(oc, -178, 178, "#ffe399", "#ab631d", "#ffefad", "#e99c27", "#fff5b8");
-    function top(e, clr) {
-      const w = 295 - e;
-      oc.beginPath();
-      oc.moveTo(-w, 168 - e);
-      oc.lineTo(-w, -59);
-      oc.bezierCurveTo(-w, -134 + e, -153, -145 + e, 0, -179 + e);
-      oc.bezierCurveTo(153, -145 + e, w, -134 + e, w, -59);
-      oc.lineTo(w, 168 - e);
-      oc.lineTo(0, 181 - e);
-      oc.closePath();
-      oc.fillStyle = clr;
-      oc.fill();
-    }
-    top(0, rim);
-    top(5, "#562921");
-    top(7, rim);
-    top(10, grad2(oc, -177, 172, ...color));
-    oc.save();
-    oc.clip();
-    for (let n = 0; n < 44; n++) {
-      const ang = n * TAU2 / 44;
-      const r = 490;
-      poly(
-        oc,
-        [[0, -114], [r * Math.cos(ang), -114 + r * Math.sin(ang)], [r * Math.cos(ang + 0.145), -114 + r * Math.sin(ang + 0.145)]],
-        n % 2 ? "#ffa25314" : "#fffdf40d"
-      );
-    }
-    for (const side of [-1, 1]) {
-      for (let n = 0; n < 9; n++) {
-        const x = side * 270;
-        const y = n * 26 - 66;
-        poly(oc, [[x, y - 12], [x + 10, y], [x, y + 12], [x - 10, y]], "#f5c065");
-        poly(oc, [[x, y - 9], [x + 7, y], [x, y + 9], [x - 7, y]], ["#db2951", "#05ab9d", "#3992ff", "#fff98c"][n % 4]);
-      }
-    }
-    oc.restore();
-    group2(oc, 0, -130, () => {
-      for (let k = 0; k < 8; k++) {
-        group2(oc, 0, 0, () => {
-          oc.beginPath();
-          oc.ellipse(0, 20, 7.5, 14, 0, 0, TAU2);
-          oc.fillStyle = ["#e3204d", "#0e94b2"][k % 2];
-          oc.fill();
-          oc.lineWidth = 1.5;
-          oc.strokeStyle = "#ffd779";
-          oc.stroke();
-        }, k * TAU2 / 8);
-      }
-      dot2(oc, 0, 0, 18, "#ffd779");
-      dot2(oc, 0, 0, 16, "#122555");
-      box2(oc, -2, -12, 4, 25, 1, "#ffe6a1");
-      box2(oc, -8, -6, 16, 4, 1, "#ffe6a1");
-    });
-    const mA = a.trim() ? stamp(oc, a, "s", 53, 460, 0, -99999, "#fffbe7", "#391841", 3, 55, { style, params, state }) : { totalH: 0 };
-    const mB = b.trim() ? stamp(oc, b, "s", 52, 460, 0, -99999, "#fffbe7", "#391841", 3, 56, { style, params, state }) : { totalH: 0 };
-    const mD = d.trim() ? stamp(oc, d, "s", 74, 480, 0, -99999, "#ffdf7e", "#471e35", 4, 73, { style, params, state }) : { totalH: 0 };
+  const built = saved(key, () => {
+    const mA = a.trim() ? stamp(ctx, a, "s", 53, 460, 0, -99999, "#fffbe7", "#391841", 3, 55, { style, params, state }) : { totalH: 0 };
+    const mB = b.trim() ? stamp(ctx, b, "s", 52, 460, 0, -99999, "#fffbe7", "#391841", 3, 56, { style, params, state }) : { totalH: 0 };
+    const mD = d.trim() ? stamp(ctx, d, "s", 74, 480, 0, -99999, "#ffdf7e", "#471e35", 4, 73, { style, params, state }) : { totalH: 0 };
     const blocks = [
       a.trim() ? { txt: a, sz: 53, mw: 460, col: "#fffbe7", sc: "#391841", sw: 3, lim: 55, h: mA.totalH } : null,
       b.trim() ? { txt: b, sz: 52, mw: 460, col: "#fffbe7", sc: "#391841", sw: 3, lim: 56, h: mB.totalH } : null,
       d.trim() ? { txt: d, sz: 74, mw: 480, col: "#ffdf7e", sc: "#471e35", sw: 4, lim: 73, h: mD.totalH } : null
     ].filter(Boolean);
-    const blkGap = 16 * lhMul;
+    const blkGap = 14 * lhMul;
     const totalBlkH = blocks.reduce((acc, blk) => acc + blk.h, 0) + Math.max(0, blocks.length - 1) * blkGap;
-    let curY = 18 - totalBlkH / 2;
-    for (const blk of blocks) {
-      stamp(oc, blk.txt, "s", blk.sz, blk.mw, 0, curY + blk.h / 2, blk.col, blk.sc, blk.sw, blk.lim, { style, params, state });
-      curY += blk.h + blkGap;
-    }
-    for (const e of [-1, 1]) seg2(oc, e * 14, 144, e * 179, 144, 1.6, "#f8ca67");
-    metal(oc, 0, 144, 6);
-  }, ctx));
+    const half2 = Math.ceil(Math.max(0, totalBlkH - 204) / 2);
+    const designH2 = 370 + half2 * 2;
+    const offH2 = designH2 * 2;
+    const gemTop2 = -66 - half2;
+    const gemBot = 142 + half2;
+    const gemCount2 = Math.max(9, Math.round((gemBot - gemTop2) / 26) + 1);
+    const gemStep2 = gemCount2 > 1 ? (gemBot - gemTop2) / (gemCount2 - 1) : 26;
+    const panel2 = off(1200, offH2, (oc) => {
+      oc.translate(600, offH2 / 2);
+      oc.scale(2, 2);
+      const palettes = [
+        ["#0068ad", "#074684", "#132859"],
+        ["#b52e62", "#791646", "#381450"],
+        ["#008988", "#135169", "#122442"],
+        ["#346ed7", "#432a90", "#301655"]
+      ];
+      const color = palettes[idx];
+      const rim = grad2(oc, -178 - half2, 178 + half2, "#ffe399", "#ab631d", "#ffefad", "#e99c27", "#fff5b8");
+      function top(e, clr) {
+        const w = 295 - e;
+        oc.beginPath();
+        oc.moveTo(-w, 168 + half2 - e);
+        oc.lineTo(-w, -59 - half2);
+        oc.bezierCurveTo(-w, -134 - half2 + e, -153, -145 - half2 + e, 0, -179 - half2 + e);
+        oc.bezierCurveTo(153, -145 - half2 + e, w, -134 - half2 + e, w, -59 - half2);
+        oc.lineTo(w, 168 + half2 - e);
+        oc.lineTo(0, 181 + half2 - e);
+        oc.closePath();
+        oc.fillStyle = clr;
+        oc.fill();
+      }
+      top(0, rim);
+      top(5, "#562921");
+      top(7, rim);
+      top(10, grad2(oc, -177 - half2, 172 + half2, ...color));
+      oc.save();
+      oc.clip();
+      for (let n = 0; n < 44; n++) {
+        const ang = n * TAU2 / 44;
+        const r = 490 + half2;
+        poly(
+          oc,
+          [[0, -114 - half2], [r * Math.cos(ang), -114 - half2 + r * Math.sin(ang)], [r * Math.cos(ang + 0.145), -114 - half2 + r * Math.sin(ang + 0.145)]],
+          n % 2 ? "#ffa25314" : "#fffdf40d"
+        );
+      }
+      for (const side of [-1, 1]) {
+        for (let n = 0; n < gemCount2; n++) {
+          const x = side * 270;
+          const y = gemTop2 + n * gemStep2;
+          poly(oc, [[x, y - 12], [x + 10, y], [x, y + 12], [x - 10, y]], "#f5c065");
+          poly(oc, [[x, y - 9], [x + 7, y], [x, y + 9], [x - 7, y]], ["#db2951", "#05ab9d", "#3992ff", "#fff98c"][n % 4]);
+        }
+      }
+      oc.restore();
+      group2(oc, 0, -130 - half2, () => {
+        for (let k = 0; k < 8; k++) {
+          group2(oc, 0, 0, () => {
+            oc.beginPath();
+            oc.ellipse(0, 20, 7.5, 14, 0, 0, TAU2);
+            oc.fillStyle = ["#e3204d", "#0e94b2"][k % 2];
+            oc.fill();
+            oc.lineWidth = 1.5;
+            oc.strokeStyle = "#ffd779";
+            oc.stroke();
+          }, k * TAU2 / 8);
+        }
+        dot2(oc, 0, 0, 18, "#ffd779");
+        dot2(oc, 0, 0, 16, "#122555");
+        box2(oc, -2, -12, 4, 25, 1, "#ffe6a1");
+        box2(oc, -8, -6, 16, 4, 1, "#ffe6a1");
+      });
+      const safeTop = -80 - half2;
+      const safeBot = 128 + half2;
+      let curY = (safeTop + safeBot) / 2 - totalBlkH / 2;
+      for (const blk of blocks) {
+        stamp(oc, blk.txt, "s", blk.sz, blk.mw, 0, curY + blk.h / 2, blk.col, blk.sc, blk.sw, blk.lim, { style, params, state });
+        curY += blk.h + blkGap;
+      }
+      for (const e of [-1, 1]) seg2(oc, e * 14, 144 + half2, e * 179, 144 + half2, 1.6, "#f8ca67");
+      metal(oc, 0, 144 + half2, 6);
+    }, ctx);
+    return { panel: panel2, half: half2, designH: designH2, offH: offH2, gemTop: gemTop2, gemCount: gemCount2, gemStep: gemStep2 };
+  });
+  const { panel, half, designH, offH, gemTop, gemCount, gemStep } = built;
   const exitDur = Math.min(0.46, dur * 0.25);
   const open = ss2(u / 0.65);
   const shut = rem < exitDur ? ss2((exitDur - rem) / exitDur) : 0;
@@ -2713,11 +2726,11 @@ function draw20(env) {
   const phase = cap2(open - shut);
   const radiance = Math.sin(phase * Math.PI);
   group2(ctx, 0, 0, () => {
-    const light = ctx.createRadialGradient(0, 0, 5, 0, 0, 223);
+    const light = ctx.createRadialGradient(0, 0, 5, 0, 0, 223 + half);
     light.addColorStop(0, "#fffbc2");
     light.addColorStop(0.38, "#ffb63484");
     light.addColorStop(1, "#ff851100");
-    box2(ctx, -230, -230, 460, 460, 0, light);
+    box2(ctx, -230 - half, -230 - half, 460 + half * 2, 460 + half * 2, 0, light);
   }, 0, 1, 0.92, radiance);
   group2(ctx, 0, 4 + 12 * tap, () => {
     const units = 4;
@@ -2745,11 +2758,11 @@ function draw20(env) {
             600 + dir * 2 * w * (k + (dir > 0 ? r : s)),
             0,
             2 * w / n,
-            740,
+            offH,
             Math.min(l, m),
-            -185 * D,
+            -(designH / 2) * D,
             Math.abs(l - m) + 0.58,
-            370 * D
+            designH * D
           );
         }
         const shadow = k % 2 === 0 === (dir === 1);
@@ -2757,7 +2770,7 @@ function draw20(env) {
           ctx,
           0,
           0,
-          () => poly(ctx, [[x0, -163 * depth(z)], [x1, -150 * depth(nextZ)], [x1, 158 * depth(nextZ)], [x0, 161 * depth(z)]], shadow ? "#360729" : "#fff4b7"),
+          () => poly(ctx, [[x0, (-163 - half) * depth(z)], [x1, (-150 - half) * depth(nextZ)], [x1, (158 + half) * depth(nextZ)], [x0, (161 + half) * depth(z)]], shadow ? "#360729" : "#fff4b7"),
           0,
           1,
           1,
@@ -2769,11 +2782,11 @@ function draw20(env) {
     }
     if (phase > 0.92) {
       const pulse = ss2((phase - 0.92) / 0.08);
-      for (let l = 0; l < 9; l++) {
+      for (let l = 0; l < gemCount; l++) {
         const amp = cap2(1 - Math.abs(l - (u - 0.56) * 5.21));
         for (const dir of [-1, 1]) {
           const x = dir * 270;
-          const y = l * 26 - 66;
+          const y = gemTop + l * gemStep;
           const g = ctx.createRadialGradient(x, y, 1, x, y, 29);
           g.addColorStop(0, "#fffbc0");
           g.addColorStop(0.21, "#ffce408a");

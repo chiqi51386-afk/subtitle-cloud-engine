@@ -6,8 +6,8 @@
  * - Overlay-Specific Non-Destructive Overrides (`scale` scales ONLY inner text font sizes & dynamically re-wraps inside card bounds!)
  */
 
-import { ensureFontLoaded } from './vn-subtitle-renderer.js?v=8.2.19';
-import { mergeOverlayStyleWithOverrides } from './vn-style-merge.js?v=8.2.19';
+import { ensureFontLoaded } from './vn-subtitle-renderer.js?v=8.2.20';
+import { mergeOverlayStyleWithOverrides } from './vn-style-merge.js?v=8.2.20';
 
 export const OVERLAY_SCROLL_ANIM_OPTIONS = [
   { value: 'default', label: '原版默认' },

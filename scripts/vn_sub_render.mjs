@@ -29,8 +29,8 @@ try { if (typeof enableCompileCache === 'function') enableCompileCache(); } catc
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
 
-const ENGINE_VERSION = '8.2.19';
-const ENGINE_SEQ = 80219;
+const ENGINE_VERSION = '8.2.20';
+const ENGINE_SEQ = 80220;
 const USER_AGENT = 'subtitle-cloud-engine/8.1';
 const DEFAULT_BASE_URL = 'https://vn-subtitle-cloud.fb-muse-dad32d.workers.dev';
 
