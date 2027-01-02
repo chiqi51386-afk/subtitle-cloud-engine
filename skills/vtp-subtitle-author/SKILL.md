@@ -1,127 +1,85 @@
 ---
 name: vtp-subtitle-author
-description: "字幕制作与多环境验收唯一统一 Skill（VTP v1.0 / v8.2.17）：制定动态字幕/滚动字幕 JS 开发统一接口标准（export const meta + VtpKit + prepareProjectPlan + 稀疏参数合并 + Skia 默认主通道）、三端一致性验收（网站预览 / AI 审片台 / Linux Skia CLI）、多字幕批量参数矩阵测试、Windows+Linux Docker+瘦客户端多环境校验，以及安全推云端与 2 秒一键回退门禁。凡新建/改造字幕 JS、批量验收多款字幕或发布字幕云版本前强制激活。"
+description: "字幕制作、多环境验收与安全发布唯一硬门禁 Skill（VTP v1.0 / v8.2.18）：强制执行 G1–G7 七道发布门禁（接口注册、前端 ?v= 单源同步与防 Cloudflare immutable 缓存污染、Windows 单测、Linux Docker Skia 双语/金丝雀实压、版本化发布与 2 秒回退、线上递归模块图校验、真实浏览器生产 E2E 交互实测）。凡新建/改造字幕 JS、修复主站预览、或发布字幕云版本前强制激活；任一门禁未过严禁汇报完成。"
 ---
 
-# VTP 统一字幕制作、三端测试与多环境验收总控 Skill（v8.2.17）
+# VTP 字幕制作与 G1–G7 硬门禁验收总控（v8.2.18）
 
-> **核心原则**：同一份字幕 JS，经由同一套公共运行接口（`prepareProjectPlan` + `resolveEffectiveVtpParams` + `VtpKit`），在 **网站预览 Canvas / AI 审片台 Canvas / Linux 无头 Skia Canvas** 三端直接执行。保留 **Linux Skia (`@napi-rs/canvas`) 为默认主渲染器**（免浏览器、高帧率、兼容老素材；`VTP_RENDERER=chromium` 仅按需开启）。
-
----
-
-## 一、统一接口标准（新字幕 JS 唯一写法）
-
-### 1. 文件位置与自动注册
-- 所有新字幕 JS 放于 `vtp-effects/<effect-id>.mjs`（文件名仅允许小写字母、数字和短横线，如 `word-rise.mjs`）。
-- 公共复用函数放于 `vtp-effects/lib/`，通过标准 ES `import` 复用。
-- 写完或修改后必须在项目根目录执行打包注册（零修改引擎分发代码）：
-  ```powershell
-  node scripts/vtp-register.mjs
-  ```
-  自动生成 `public/vtp-extensions.mjs`（同时导出可执行函数表 `default` 与能力声明表 `effectMetas`）。目录 JSON 中**只放 `vtpEffect` 名称与初始 `params`**，严禁动态拉取执行远程 JS。
-
-### 2. 强制导出契约（`export const meta` + 同步 `draw`）
-每个字幕 JS **必须**同时导出：
-1. **`export const meta`**（控制反转：界面显示哪些滑块、CLI 允许哪些参数、SRT 如何切分，全部由模板自声明，严禁去平台层手改 `if/else` 猜表）：
-   ```js
-   export const meta = Object.freeze({
-     id: 'word-rise',
-     srtMode: 'exact', // 'exact' = 严格按 SRT 句段，绝不触发旧版 smartSegmentation 跨句合并
-     designSize: Object.freeze({ width: 1080, height: 1920 }),
-     params: Object.freeze([
-       'font', 'bold', 'italic', 'scale', 'dx', 'dy',
-       'lh', 'ls', 'tc', 'hc', 'stroke', 'box', 'wrap_w', 'text',
-     ]),
-   });
-   ```
-2. **同步默认函数 `export default function draw({ ctx, width, height, time, state, params, locale, cues, kit, easeOut })`**：
-   - `draw` 必须是**纯同步无状态函数**（禁止 `async`、禁止 `Date.now()` / `Math.random()` / 帧间累加坐标，随机性必须基于固定种子与 `time`）。
-   - `width` 固定 `1080`，`height` 随画幅等比计算；宿主已完成清屏、`dx/dy` 平移与 `scale` 居中缩放，脚本内**严禁重复应用 `dx/dy/scale`**。
-   - **默认使用公共排版底座 `kit`（`VtpKit`）**：通过 `kit.resolveStyle(params, defaults, { width, locale, text })` + `kit.drawCaption(ctx, state, style, { x, y })` 自动接管字体、粗体、斜体、行高、字距、主色、高亮色、描边、底框、换行、越语双层声调与高棉语 `Coeng` 连字保护（`ls=0`、`lh>=1.54`、`Kantumruy Pro`）。作者只需专注写 15~30 行纯动效/视觉创意代码。
-
-### 3. 稀疏参数合并与时间轴铁律
-1. **稀疏覆盖红线（严禁默认填充覆盖模板默认值）**：
-   - 合并顺序固定为：**`模板默认 style.params` → `保存的预设` → `本次显式改动`**，全链路统一调用 `normalizeSparseOverrides()`（`public/vn-style-merge.js`）+ `resolveEffectiveVtpParams()`（`public/vtp-runtime.mjs`）。
-   - 未编辑字段保持缺席以继承模板默认值（如模板自带 `Lora / scale=0.92 / dy=4`，只改 `dx=3` 时其余三项 0 丢失）；显式传入 `0`、`1`、`false` 必须无损保留。
-2. **微秒级逐字时间轴（`[start, end)` 左闭右开）**：
-   - 全部时间按整数微秒（`frameTimeUs` / `secToUs`）求值，杜绝浮点漂移。
-   - 严格保护越语 NFC 组合重音与高棉语 `Coeng (U+17D2)` 叠字（绝不在字素末尾断开）。
-   - 紧贴句尾 `cueEndUs` 的 0 时长尾部标点（如 `Xin ơn!` 末尾的 `!`）自动随最后一个可见字进入 `revealedText`，并在精确 `end` 时刻准时退出句段。
-3. **单字重静态字体防误点**：
-   - `getParamCapabilities(item, { activeFont, respectSingleWeightFont: true })` 会识别 `STATIC_SINGLE_WEIGHT_MAP` 单字重静态字体并自动灰掉 `bold` 提示切换可变字体（如 `League Spartan`）；验证 `bold` 能力时必须用多字重/可变字体对照 `--bold 0` 与 `--bold 1`。
-
-### 4. 实战避坑与排版铁律（28 款 VTP 移植验收沉淀）
-1. **禁止使用残缺演示矢量子集（`IMPACT_FONTS` 陷阱）& 浏览器多字重 `FontFace`**：
-   - 严禁依赖仅覆盖演示句的局部矢量字库（如 `IMPACT_FONTS`），必须绑定完整越/高棉语 TTF（`Rowdies` / `Montserrat` / `Yeseva One` / `Be Vietnam Pro` / `Kantumruy Pro`），避免真实长 SRT 遇到子集外声调字（`ử/ữ/ộ/đ`）时随机跳回细字；
-   - 审片台与网页端加载 `FontFace` 时必须遍历 `info.all_ttfs`（回退 `web_ttf`），按文件名声明 `{ weight: '100 900' }`（`VariableFont`）或映射 `Black/ExtraBold/Bold/SemiBold/Medium/Light` 与 `Italic`。
-2. **区分「整体缩放 `scale`」与「独立字体大小 `fs`（16–240px）」+ 封顶字号陷阱**：
-   - 原版 HTML 演示中的 `size=110~151` 是单字封顶值，绝不能直接当固定正文字号；须校准到 720 基准 `54~64px`（短句与正常句字号统一、超 `wrap_w` 自动折行不缩字）；
-   - `fs`（16–240px）只改文字字号并在 `wrap_w` 内重新折行，严禁用 `ctx.scale` 粗暴拉伸装饰框、底框圆角或描边粗细。
-3. **文字容器高度自适应 + 多句堆叠动态避让 + 紧耦合特效联动**：
-   - 牌匾、色条、卡片、纸条、底框高度必须按实际折行后的文字块高度撑开（`textH + padY * 2`），严禁文字溢出容器；
-   - 多句同屏堆叠必须按实际容器高度动态计算 Y 间距（`prevH / 2 + nextH / 2 + gap`），严禁大字号折行后上下句撞字；
-   - 与文字强绑定的视觉特效（如 `V15` 水花/波纹/水滴）必须随文字宽高与 `fsFactor` 联动放大。
-4. **`VtpKit.resolveStyle` `NaN` 兜底**：
-   - 数字参数默认值必须使用 `Number.isFinite(Number(...))` 守卫（严禁 `Number(undefined) ?? 18` 产出 `NaN` 导致 `roundRect` 静默失效、底框不可见）。
-5. **真实长 SRT 与大字号压测红线**：
-   - 上线前必须使用 180–200 词/分真实越语长 SRT（含 `ử/ữ/ộ/đ` 及 10/20/36 字符三档句长）与 `fs=116/150` 大字号抽帧复核，确认零跳字、零溢框、零撞字后方可放行。
+> **零容忍铁律（任一条违背即判定验收失败，严禁向用户宣称已上线/已完成）**：
+> 1. **严禁复用已部署过的 `?v=` 版本号**：Cloudflare 静态 JS 返回 `Cache-Control: public, max-age=31536000, immutable`。只要改动前端代码，必须递增一个全新语义版本号并运行 `npm run sync:ver`，绝不允许在同一 `?v=` 下二次覆写部署。
+> 2. **严禁用 HTTP 200 文本扫描替代真实浏览器验收**：上线后必须用真实浏览器打开生产域名点开新上架卡片，实测 Canvas 可见、参数控件可见、拖动参数画面实时变化、网络 0 旧版本 JS 加载。
+> 3. **VTP 字幕弹窗必须走实时 Canvas**：`public/app.js` 必须对 `Boolean(item.style?.vtpEffect)` 强制启用 `useCanvas = true`，严禁降级播放静态 `.webm` 导致调色/调字号/换字体无反应。
+> 4. **授权红线**：未得用户当次对话明确说「推云端」，严禁部署 Cloudflare Worker、上传 R2 或推送 GitHub。
 
 ---
 
-## 二、三端一致性测试标准（网站 + 审片台 + Linux Skia CLI）
+## 一、字幕 JS 统一开发契约
 
-任何新字幕上架或核心引擎变更，**必须**核对以下 5 项三端一致指标：
-1. **同一前处理计划**：三端均走 `prepareProjectPlan(item, rawCues, overrides, { locale, duration })`，输入相同 SRT + 参数 + 字体时，产出的 `cues`、起止时间、当前句 `activeText`、请求字体名（越语原字 / 高棉语统一 `Kantumruy Pro`）100% 一致。
-2. **稀疏单参数反例校验（强制必跑）**：构造带非默认参数（`font: 'Lora'`, `scale: 0.92`, `dy: 4`）的模板，仅修改 `dx=3` 经 `formatItemRow` → `resolveEffectiveVtpParams` → Linux CLI，断言 `font === 'Lora'`、`scale === 0.92`、`dx === 3`、`dy === 4` 无一被重置；再测显式归零/还原（`scale=1, dy=0, dx=0, bold=false`）确认全部生效。
-3. **时间边界校验**：验证相邻句精确切换时刻（如 `t=1.399s` 属第 1 句、`t=1.400s` 属第 2 句）、静音空窗清空、以及 `Xin ơn!` 最后一帧 `revealedText` 包含 `!`。
-4. **网页控件闭环校验**：确认能力不支持的控件（如 `T-0004` `O01` 弧形分支的 `box`）父子均锁死且 `buildOverridesPayload` 自动过滤；确认重置与载入预设后 `bold` 按钮状态随最终字体实时刷新。
-5. **跨平台细差口径**：三端保证参数、时间轴、文案、断行与坐标矩阵一致；浏览器 Canvas 与 Linux Skia 的原生抗锯齿存在极微小亚像素差属正常物理现象，全片视觉验收以 Linux Skia 真实 MP4 抽帧为准。
-
----
-
-## 三、多字幕批量测试标准（新脚本 + 老引擎金丝雀）
-
-每次批量验收必须同时覆盖两类样本：
-1. **全部已注册新 VTP 扩展脚本（`vtp-effects/*.mjs`）**：
-   - 越语 + 高棉语双语探针与完整 4.0s MP4 实压（非空像素 + 帧数 + 无高棉语豆腐块）；
-   - 按各自 `meta.params` 逐项验证像素响应（`tc`、`hc`、`stroke`、`box`、`lh`、`ls`、`wrap_w`、`dx`、`dy`、`scale`、`italic`、`font`，以及 `League Spartan` 下的 `bold=0` vs `bold=1`）。
-2. **关键旧引擎金丝雀回归样本**（防新改破坏老库 2,160 款）：
-   - `S-1024` & `S-1023`（`scrolling_mode + dynamic_box`）：28s 长句 SRT 压 5s 底片，断言无 12 行文字墙且高亮块居中嵌在胶囊内；
-   - `S-1055`（带 `ph_line_colors`）：`--tc 00FFAA` 必须覆盖逐行色板产生 >500 差异像素；
-   - `O-396`（带渐变 `scroll` 覆层）：`--tc` 与 `--hc` 均必须突破渐变/高亮原色产生真实像素变化；
-   - `T-0004`（Maria19 `O01` 弧形）：能力声明 `box === false`，而 `H01` 为 `box === true`。
+1. **目录与注册**：新字幕放于 `vtp-effects/<effect-id>.mjs`（仅小写字母/数字/短横线），公共模块放 `vtp-effects/lib/`；改动后必须执行 `node scripts/vtp-register.mjs` 生成 `public/vtp-extensions.mjs`。目录 JSON 只存 `vtpEffect` 名称与初始 `params`。
+2. **强制导出契约**：
+   - `export const meta = Object.freeze({ id, srtMode: 'exact', designSize: { width: 1080, height: 1920 }, params: [...] })`（支持独立字号的模板声明 `'fs'` 而非 `'scale'`，由 `meta.params` 控制反转决定网页与 CLI 显示哪些控件）。
+   - `export default function draw({ ctx, width, height, time, state, params, locale, cues, kit, easeOut })`：纯同步无状态函数，严禁 `async`、`Date.now()`、`Math.random()` 或帧间累加状态；严禁重复应用宿主已处理的 `dx/dy/scale`。
+   - 统一通过 `kit.resolveStyle(...)` + `kit.drawCaption(...)` 接管排版、越语声调与高棉语 `Coeng (U+17D2)` 保护（`ls=0`、`lh>=1.54`、`Kantumruy Pro`）。
+3. **参数与排版红线**：
+   - **稀疏合并**：顺序固定 `模板默认 → 保存预设 → 本次显式改动`（`normalizeSparseOverrides` + `resolveEffectiveVtpParams`），未改字段缺席继承，显式 `0`/`1`/`false` 无损保留。
+   - **完整字体**：严禁依赖残缺演示矢量子集（`IMPACT_FONTS`），必须绑定完整越/高棉语 TTF，浏览器加载必须遍历 `info.all_ttfs` 声明字重/斜体。
+   - **独立字号 `fs`（16–240px）**：只改字号并在 `wrap_w` 内自动折行，严禁用 `ctx.scale` 拉变形装饰框；容器高度必须按折行后真实高度撑开（`textH + padY * 2`），多句同屏按真实高度动态避让防撞字；数字默认值必须用 `Number.isFinite(...)` 防 `NaN`。
+   - **时间轴**：整数微秒 `[start, end)` 左闭右开；尾部 0 时长标点随末字进入 `revealedText` 并在精确 `end` 退出。
 
 ---
 
-## 四、多环境一键验收门禁（Windows + Linux Docker + 瘦客户端）
+## 二、G1–G7 强制发布与验收门禁（全部 PASS 才可放行）
 
-直接运行项目内置的统一门禁脚本 `scripts/vtp-qa-gate.mjs`（已绑定 `npm run qa:vtp`）：
+| 门禁 | 检查内容 | 执行命令 / 方法 | 一票否决红线 |
+|---|---|---|---|
+| **G1 接口与注册** | 重新注册全部 VTP 脚本 + 校验 `export const meta` 与 `draw` + `app.js` 语法检查 | `node scripts/vtp-register.mjs && node --check public/app.js` | 任一脚本缺 `meta`/`draw` 或语法报错 |
+| **G2 前端缓存版本与 Canvas 契约** | 校验 `package.json`、`public-key.mjs`、`vn_sub_render.mjs` 及 6 个前端核心文件的 `?v=` 100% 统一；校验 `app.js` 对 `vtpEffect` 强制 `useCanvas` | `node scripts/sync-frontend-version.mjs --check` | 任一文件残留旧 `?v=`（如 `8.2.7`/`8.2.14`）或漏判 `isVtpEffect` |
+| **G3 Windows 单测** | 稀疏覆盖反例、微秒时间轴、三端一致计划、越/高棉引擎单测 | `node --test tests/*.test.mjs` | 任一用例 `fail > 0` |
+| **G4 Linux Docker Skia 实压** | 全部新 VTP 越/高棉双语 + 参数像素差 + 4 款旧引擎金丝雀（`S-1024`/`S-1055`/`O-396`/`T-0004`）+ 真实长 SRT（180–200 词/分）+ MP4 实压 | `npm run qa:vtp`（落盘 `local_storage/vtp-qa-gate-report.json`） | 退出码非 `0`、跳字/豆腐块/溢框/撞字/零像素差 |
+| **G5 安全发布与 2 秒回退锚点** | *仅在用户明确授权「推云端」后执行*：升全新版本号 → `npm run sync:ver` → `npm run qa:vtp` → 签名上传版本化 `kernel-bundle-<seq>.json`（绝不删旧包）→ 同步脱敏本 Skill 并推送 GitHub（打 `v<old>-rollback` 标签）→ `node scripts/deploy_target.mjs vn` → 校验 `rollback_cloud.mjs --dry-run` | 见第三节标准发布流水线 | 复用已发版本号、未保留回退标签或 `rollback --dry-run` 非 `0` |
+| **G6 线上递归模块图反缓存门禁** | 递归抓取线上 `vn.vnsubvault.com` 与 `km.vnsubvault.com` 真实返回的 HTML → `app.js` → 全部静态子模块，校验 `engine-manifest.json`、样本 API 与模块内容 | `npm run qa:live -- --version <ver> --url https://vn.vnsubvault.com --url https://km.vnsubvault.com` | 线上任一模块仍指向旧 `?v=`、非 200、缺 `isVtpEffect`/`caps.fs` 或 manifest 版本不符 |
+| **G7 真实浏览器生产 E2E 终审** | 真实浏览器打开 `https://vn.vnsubvault.com/` 并点开最新 VTP 字幕卡片（如 `S-1148`）实测交互与网络面板 | 浏览器实测 + 截图/DOM 证据 | 出现任一：JS 报错 / HTTP >=400 / 请求中出现旧版本 JS / `#inspector-live-canvas` 隐藏或空白 / `#fs-field` 隐藏 / 改字号或改主色后 Canvas 无视觉变化 |
+
+---
+
+## 三、标准推云端流水线与 2 秒一键回退
+
+获得用户当次对话明确授权后，严格按以下顺序执行，**禁止跳步**：
 
 ```powershell
-# 1) 全量多环境门禁（接口注册 + Windows 45项单测 + Linux Docker 多字幕/双语/稀疏参数/MP4 实压）
+# 1. 递增全新版本号（package.json、client/lib/public-key.mjs、public/vn_sub_render.mjs）
+# 2. 同步所有前端 ?v= 缓存版本号（严禁复用已部署版本！）
+npm run sync:ver
+
+# 3. 跑通 G1–G4 全量本地 + Linux Docker 门禁（必须退出码 0）
 npm run qa:vtp
 
-# 2) 追加远端 GitHub 瘦客户端 (sub-cloud.mjs) 端到端实测
-node scripts/vtp-qa-gate.mjs --with-thin-client
+# 4. 签名内核包并上传版本化 R2 资源（绝不覆盖/删除旧 seq 包）
+node scripts/release_engine.mjs
+# （将新生成的 kernel-bundle-<seq>.json 与 engine-manifest.json 上传 R2）
 
-# 3) 无 Docker 时的快速本地逻辑门禁（仅作开发期快检，上线前必跑全量 Docker 版）
-node scripts/vtp-qa-gate.mjs --skip-docker
+# 5. 同步脱敏版 skills/vtp-subtitle-author/SKILL.md，构建并推送 GitHub（旧稳定版打 v<old>-rollback 标签）
+node scripts/build_sdk_packages.mjs
+
+# 6. 发布统一 Cloudflare Worker（覆盖 vn.vnsubvault.com 与 km.vnsubvault.com）
+node scripts/deploy_target.mjs vn
+
+# 7. 验证 2 秒回退锚点 + G6 线上递归模块图门禁
+node scripts/rollback_cloud.mjs --dry-run
+npm run qa:live -- --version <new-version> --url https://vn.vnsubvault.com --url https://km.vnsubvault.com
+
+# 8. 执行 G7 真实浏览器生产 E2E 终审（打开 vn.vnsubvault.com 点开最新 VTP 卡片，
+#    验证 Canvas 可见、#fs-field 可见、改字号与颜色实时生效、网络无旧 ?v= JS，截图取证）
 ```
 
-报告自动落盘：`local_storage/vtp-qa-gate-report.json`，全部门禁为 `PASS`（退出码 `0`）才允许进入云端发布。
+- **2 秒一键回退**：双击 `一键回退云端.bat` 或运行 `npm run cf:rollback`（加 `--with-github` 同步回退 GitHub SDK）。
 
 ---
 
-## 五、安全推云端与 2 秒一键回退铁律
+## 四、向用户汇报完成的硬性格式
 
-> **未得用户当次对话明确说「推云端」，严禁执行任何线上部署！**
-
-获得明确授权后的标准发布顺序（确保旧内核包永不被覆盖、随时 2 秒原子回退）：
-1. 递增版本号（`client/lib/public-key.mjs`、`public/vn_sub_render.mjs`、`package.json`）；
-2. 运行 `npm run qa:vtp` 全绿；
-3. 运行 `node scripts/release_engine.mjs` 签名内核包，并上传版本化文件 `releases/kernel-bundle-<seq>.json` 到 R2（**绝不删除旧 `<seq>` 包**）；
-4. **本 Skill（`skills/vtp-subtitle-author/SKILL.md`）也是 GitHub 更新的一部分** —— 每次执行 `build_sdk_packages.mjs` 与推送 GitHub `subtitle-cloud-engine` 时，必须先清理本地绝对路径并同步打包进 `skills/vtp-subtitle-author/SKILL.md` 一并提交推送：
-   运行 `node scripts/build_sdk_packages.mjs` 并推送 GitHub `subtitle-cloud-engine`（同时给上一稳定 commit 打 `v<old>-rollback` 标签）；
-5. 运行 `node scripts/deploy_target.mjs vn` 发布统一 Cloudflare Worker（同时覆盖 `vn.vnsubvault.com` 与 `km.vnsubvault.com`）；
-6. 更新 `local_storage/rollback-anchor.json` 并执行 `node scripts/rollback_cloud.mjs --dry-run` 与双站 HTTP 200 冒烟验证。
-7. **随时 2 秒一键回退**：双击 `一键回退云端.bat` 或运行 `npm run cf:rollback`（加 `--with-github` 同步回退 GitHub SDK）。
+只有在 **G1–G7 全部实测 PASS** 后，方可向用户汇报，且必须逐项列出实测证据（严禁只写「已部署请刷新」）：
+- **新版本号与 Worker Version ID**（确认非复用旧号）；
+- **G1–G4 本地与 Docker 门禁结果**（单测通过数 + VTP/金丝雀数量）；
+- **G6 线上递归模块图结果**（`qa:live` 退出码 `0`）；
+- **G7 真实浏览器实测结果**（点开的卡片编号、`#inspector-live-canvas` 可见性、`#fs-field` 可见性、修改字号/主色后的画面变化确认、网络中无旧 `?v=` JS 请求）。
