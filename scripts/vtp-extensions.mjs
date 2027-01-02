@@ -5,6 +5,22 @@ var sat = (u) => min(1, max(0, u));
 var smooth = (u) => 0.5 - 0.5 * cos(pi * sat(u));
 var mix = (a, b, u) => a + (b - a) * u;
 var clean = (s) => String(s ?? "").normalize("NFC").trim().replace(/\s+/gu, " ");
+var JAN_STANDARD_PARAMS = Object.freeze([
+  "font",
+  "bold",
+  "italic",
+  "fs",
+  "wrap_w",
+  "dx",
+  "dy",
+  "lh",
+  "ls",
+  "tc",
+  "hc",
+  "stroke",
+  "box",
+  "text"
+]);
 function setup({ ctx: c, width: w, height: h, params: p = {}, time: t, state, cues: all, locale, kit }, fg, em) {
   const i = state.cueIndex, cur = state.cue, dt = t - cur.start, len = max(1e-3, cur.end - cur.start), q = sat(dt / len);
   const style = kit?.resolveStyle ? kit.resolveStyle(p, { font: "Be Vietnam Pro", weight: 700, tc: fg, hc: em, boxOn: false, bo: 55, br: 18, bc: "#0B1020", wrapW: 86 }, { width: w, locale, text: cur.text }) : null;
@@ -19,6 +35,11 @@ function setup({ ctx: c, width: w, height: h, params: p = {}, time: t, state, cu
   const scaleFs = (sz) => max(16, Math.round(sz * fsFactor));
   const wrapMaxW = style ? style.maxWidth : Math.round(w * 0.86);
   const lhMul = style ? style.lineHeight / max(1, style.fontSize) / (km ? 1.54 : 1.28) : 1;
+  const ls = km ? 0 : style?.letterSpacing || 0;
+  const hasStrokeOverride = p?.stroke_on !== void 0 || p?.sc !== void 0 || p?.sw !== void 0;
+  const strokeOn = p?.stroke_on !== void 0 ? Boolean(p.stroke_on) : hasStrokeOverride ? style ? style.strokeOn !== false : true : true;
+  const strokeCol = p?.sc && style?.strokeColor ? style.strokeColor : "#761837";
+  const swMul = p?.sw !== void 0 ? max(0.25, Number(p.sw) / 6) : 1;
   c.translate(w / 2, h * 0.552);
   const sc = min(1, h / 1040);
   c.scale(sc, sc);
@@ -37,6 +58,7 @@ function setup({ ctx: c, width: w, height: h, params: p = {}, time: t, state, cu
   }
   function font(s) {
     c.font = fontStr(s);
+    if ("letterSpacing" in c) c.letterSpacing = ls ? `${ls}px` : "0px";
   }
   function width(str, s) {
     font(s);
@@ -51,7 +73,7 @@ function setup({ ctx: c, width: w, height: h, params: p = {}, time: t, state, cu
   function wrapLines(raw, s, limit = 940) {
     const maxW = effLimit(limit);
     if (kit?.layoutLines) {
-      const out5 = kit.layoutLines(c, String(raw ?? ""), { fontCss: fontStr(s), maxWidth: maxW, letterSpacing: 0 });
+      const out5 = kit.layoutLines(c, String(raw ?? ""), { fontCss: fontStr(s), maxWidth: maxW, letterSpacing: ls });
       if (out5.length) return out5;
     }
     const paras = String(raw ?? "").normalize("NFC").split(/\r?\n/).map(clean).filter(Boolean);
@@ -77,8 +99,14 @@ function setup({ ctx: c, width: w, height: h, params: p = {}, time: t, state, cu
   function text(str, x, y, s, col, limit = 940) {
     const k = hasFsOverride ? fit(str, scaleFs(s), effLimit(limit)) : fit(str, s, limit);
     font(k);
+    const ty = y + (km ? 0.26 : 0.34) * k;
+    if (hasStrokeOverride && strokeOn) {
+      c.lineWidth = max(2, k * 0.08 * swMul);
+      c.strokeStyle = strokeCol;
+      c.strokeText(str, x, ty);
+    }
     c.fillStyle = col;
-    c.fillText(str, x, y + (km ? 0.26 : 0.34) * k);
+    c.fillText(str, x, ty);
   }
   function g(x, y, fn, rot = 0, scale = 1, alpha = 1) {
     if (alpha <= 0 || scale <= 0) return;
@@ -158,6 +186,12 @@ function setup({ ctx: c, width: w, height: h, params: p = {}, time: t, state, cu
     a,
     b,
     km,
+    style,
+    p,
+    ls,
+    strokeOn,
+    strokeCol,
+    swMul,
     hasFsOverride,
     fsFactor,
     scaleFs,
@@ -181,7 +215,7 @@ function setup({ ctx: c, width: w, height: h, params: p = {}, time: t, state, cu
 }
 
 // vtp-effects/jan-intentions.mjs
-var meta = { id: "jan-intentions", srtMode: "exact", designSize: { width: 1080, height: 1920 }, params: ["font", "bold", "italic", "fs", "tc", "hc", "box", "scale", "dx", "dy"] };
+var meta = { id: "jan-intentions", srtMode: "exact", designSize: { width: 1080, height: 1920 }, params: JAN_STANDARD_PARAMS, defaults: { strokeOn: true, sc: "#761837", sw: 6 } };
 function draw(input) {
   if (!input.state.cue) return;
   const { c, i, cur, len, q, dt, all, a, b, hasFsOverride, scaleFs, lhMul, g, text, font, width, fit, lines, box: box4, line, poly: poly3, grad: grad4, dot: dot4 } = setup(input, "#fffbe6", "#ffe655");
@@ -259,7 +293,7 @@ function draw(input) {
 }
 
 // vtp-effects/jan-j07a.mjs
-var meta2 = { id: "jan-j07a", srtMode: "exact", designSize: { width: 1080, height: 1920 }, params: ["font", "bold", "italic", "fs", "tc", "hc", "box", "scale", "dx", "dy"] };
+var meta2 = { id: "jan-j07a", srtMode: "exact", designSize: { width: 1080, height: 1920 }, params: JAN_STANDARD_PARAMS, defaults: { strokeOn: false } };
 function computeStackedYs(centerIdx, frac, items, gap) {
   const ysAt = (cIdx) => {
     const out4 = /* @__PURE__ */ new Map();
@@ -323,16 +357,18 @@ function draw2(input) {
 }
 
 // vtp-effects/jan-j07b.mjs
-var meta3 = { id: "jan-j07b", srtMode: "exact", designSize: { width: 1080, height: 1920 }, params: ["font", "bold", "italic", "fs", "tc", "hc", "box", "scale", "dx", "dy"] };
+var meta3 = { id: "jan-j07b", srtMode: "exact", designSize: { width: 1080, height: 1920 }, params: JAN_STANDARD_PARAMS, defaults: { strokeOn: true, sc: "#761837", sw: 6 } };
 function draw3(input) {
   if (!input.state.cue) return;
-  const { c, i, dt, len, all, a, b, hasFsOverride, scaleFs, lhMul, wrapLines, g, clip, fit, font, box: box4, line, grad: grad4 } = setup(input, "#fffbed", "#ffe563");
+  const { strokeOn, strokeCol, swMul, c, i, dt, len, all, a, b, hasFsOverride, scaleFs, lhMul, wrapLines, g, clip, fit, font, box: box4, line, grad: grad4 } = setup(input, "#fffbed", "#ffe563");
   const roll = smooth(dt / min(0.49, len * 0.39));
   function outline(s, sz, col) {
     font(sz);
-    c.lineWidth = sz * 0.103;
-    c.strokeStyle = "#761837";
-    c.strokeText(s, 0, sz * 0.34 + 3);
+    if (strokeOn) {
+      c.lineWidth = sz * 0.103 * swMul;
+      c.strokeStyle = strokeCol;
+      c.strokeText(s, 0, sz * 0.34 + 3);
+    }
     c.fillStyle = col;
     c.fillText(s, 0, sz * 0.34);
   }
@@ -375,7 +411,7 @@ function draw3(input) {
 }
 
 // vtp-effects/jan-j07c.mjs
-var meta4 = { id: "jan-j07c", srtMode: "exact", designSize: { width: 1080, height: 1920 }, params: ["font", "bold", "italic", "fs", "tc", "hc", "box", "scale", "dx", "dy"] };
+var meta4 = { id: "jan-j07c", srtMode: "exact", designSize: { width: 1080, height: 1920 }, params: JAN_STANDARD_PARAMS, defaults: { strokeOn: false } };
 function draw4(input) {
   if (!input.state.cue) return;
   const { cur, dt, len, a, b, hasFsOverride, scaleFs, lhMul, lines, g, clip, text, box: box4, line, dot: dot4, grad: grad4 } = setup(input, "#fffbed", "#ffe563");
@@ -401,15 +437,17 @@ function draw4(input) {
 }
 
 // vtp-effects/jan-j13a.mjs
-var meta5 = { id: "jan-j13a", srtMode: "exact", designSize: { width: 1080, height: 1920 }, params: ["font", "bold", "italic", "fs", "tc", "hc", "box", "scale", "dx", "dy"] };
+var meta5 = { id: "jan-j13a", srtMode: "exact", designSize: { width: 1080, height: 1920 }, params: JAN_STANDARD_PARAMS, defaults: { strokeOn: true, sc: "#761837", sw: 6 } };
 function draw5(input) {
   if (!input.state.cue) return;
-  const { c, cur, q, a, b, hasFsOverride, scaleFs, lhMul, wrapLines, g, fit, font, width, grad: grad4 } = setup(input, "#fffbed", "#ffe563");
+  const { strokeOn, strokeCol, swMul, c, cur, q, a, b, hasFsOverride, scaleFs, lhMul, wrapLines, g, fit, font, width, grad: grad4 } = setup(input, "#fffbed", "#ffe563");
   function outline(s2, sz, col) {
     font(sz);
-    c.lineWidth = sz * 0.103;
-    c.strokeStyle = "#761837";
-    c.strokeText(s2, 0, sz * 0.34 + 3);
+    if (strokeOn) {
+      c.lineWidth = sz * 0.103 * swMul;
+      c.strokeStyle = strokeCol;
+      c.strokeText(s2, 0, sz * 0.34 + 3);
+    }
     c.fillStyle = col;
     c.fillText(s2, 0, sz * 0.34);
   }
@@ -448,7 +486,7 @@ function draw5(input) {
 }
 
 // vtp-effects/jan-j13b.mjs
-var meta6 = { id: "jan-j13b", srtMode: "exact", designSize: { width: 1080, height: 1920 }, params: ["font", "bold", "italic", "fs", "tc", "hc", "box", "scale", "dx", "dy"] };
+var meta6 = { id: "jan-j13b", srtMode: "exact", designSize: { width: 1080, height: 1920 }, params: JAN_STANDARD_PARAMS, defaults: { strokeOn: false } };
 function draw6(input) {
   if (!input.state.cue) return;
   const { cur, dt, len, a, hasFsOverride, scaleFs, lhMul, lines, g, fit, width, text, box: box4, grad: grad4 } = setup(input, "#fffbed", "#ffe563");
@@ -467,42 +505,71 @@ function draw6(input) {
 }
 
 // vtp-effects/jan-j13c.mjs
-var meta7 = { id: "jan-j13c", srtMode: "exact", designSize: { width: 1080, height: 1920 }, params: ["font", "bold", "italic", "fs", "tc", "hc", "box", "scale", "dx", "dy"] };
+var meta7 = {
+  id: "jan-j13c",
+  srtMode: "exact",
+  designSize: { width: 1080, height: 1920 },
+  params: JAN_STANDARD_PARAMS,
+  defaults: { strokeOn: true, sc: "#761837", sw: 6 }
+};
 function draw7(input) {
   if (!input.state.cue) return;
-  const { c, cur, q, a, b, hasFsOverride, scaleFs, lhMul, lines, g, clip, fit, font, width, line, poly: poly3 } = setup(input, "#fffbed", "#ffe563");
+  const { c, cur, q, a, b, style, p, hasFsOverride, scaleFs, lhMul, lines, g, fit, font, width, line, poly: poly3, grad: grad4 } = setup(input, "#fffbed", "#ffe563");
   const rows = lines(cur.text, 96, 894);
+  const strokeOn = p?.stroke_on !== void 0 ? Boolean(p.stroke_on) : style ? style.strokeOn !== false : true;
+  const strokeCol = p?.sc && style?.strokeColor ? style.strokeColor : "#761837";
+  const swMul = p?.sw !== void 0 ? Math.max(0.25, Number(p.sw) / 6) : 1;
   function outline(s, sz, col) {
     font(sz);
-    c.lineWidth = sz * 0.103;
-    c.strokeStyle = "#761837";
-    c.strokeText(s, 0, sz * 0.34 + 3);
+    if (strokeOn) {
+      c.lineWidth = sz * 0.103 * swMul;
+      c.strokeStyle = strokeCol;
+      c.strokeText(s, 0, sz * 0.34 + 3);
+    }
     c.fillStyle = col;
     c.fillText(s, 0, sz * 0.34);
   }
   const step = hasFsOverride ? scaleFs(108) * 1.38 * lhMul : 146;
-  rows.forEach((s, k) => {
+  const rowData = rows.map((s, k) => {
     const baseSz = k ? 124 : 96;
     const sz = hasFsOverride ? fit(s, scaleFs(baseSz), 894) : fit(s, baseSz, 894);
-    const w = width(s, sz), p = sat(q * (rows.length + 0.35) - k);
-    g(0, (k - (rows.length - 1) / 2) * step, () => {
-      outline(s, sz, a);
-      clip(-w / 2 - 16, -sz * 1.15, p * (w + 32), sz * 2.3, () => {
-        font(sz);
-        c.fillStyle = b;
-        c.fillText(s, 0, sz * 0.34);
-      });
-      if (p > 0 && p < 1) {
-        const x = (p - 0.5) * w;
-        line(-w / 2, sz * 0.67, x, sz * 0.67, b, 5);
-        g(x, sz * 0.67, () => poly3([[-20, 0], [-4, -4], [0, -24], [4, -4], [20, 0], [4, 4], [0, 24], [-4, 4]], "#fffbcc"));
+    const words = s.split(/\s+/).filter(Boolean);
+    const space = width(" ", sz);
+    const lens = words.map((w) => width(w, sz));
+    const totalW = lens.reduce((u, v) => u + v, 0) + space * Math.max(0, words.length - 1);
+    return { s, sz, words, space, lens, totalW };
+  });
+  const totalWords = rowData.reduce((acc, r) => acc + r.words.length, 0) || 1;
+  let gi = 0;
+  rowData.forEach((rd, k) => {
+    const yy = (k - (rowData.length - 1) / 2) * step;
+    let x = -rd.totalW / 2;
+    let activeStarX = null;
+    for (let j = 0; j < rd.words.length; j++) {
+      const z = sat(q * totalWords * 1.15 - gi);
+      const bounce3 = sin(pi * z);
+      const liftY = -16 * bounce3;
+      const popScale = 1 + 0.11 * bounce3;
+      const cx = x + rd.lens[j] / 2;
+      const fillCol = z > 0.02 ? grad4(0, -rd.sz * 0.44, 0, rd.sz * 0.42, "#ffffda", b, "#ffaf30") : a;
+      g(cx, yy + liftY, () => outline(rd.words[j], rd.sz, fillCol), 0, popScale);
+      if (z > 0 && z < 1) {
+        activeStarX = x + rd.lens[j] * z;
       }
-    });
+      x += rd.lens[j] + rd.space;
+      gi++;
+    }
+    if (activeStarX !== null) {
+      g(0, yy, () => {
+        line(-rd.totalW / 2, rd.sz * 0.67, activeStarX, rd.sz * 0.67, b, 5);
+        g(activeStarX, rd.sz * 0.67, () => poly3([[-20, 0], [-4, -4], [0, -24], [4, -4], [20, 0], [4, 4], [0, 24], [-4, 4]], "#fffbcc"));
+      });
+    }
   });
 }
 
 // vtp-effects/jan-unity.mjs
-var meta8 = { id: "jan-unity", srtMode: "exact", designSize: { width: 1080, height: 1920 }, params: ["font", "bold", "italic", "fs", "tc", "hc", "box", "scale", "dx", "dy"] };
+var meta8 = { id: "jan-unity", srtMode: "exact", designSize: { width: 1080, height: 1920 }, params: JAN_STANDARD_PARAMS, defaults: { strokeOn: false } };
 function draw8(input) {
   if (!input.state.cue) return;
   const { c, t, i, cur, len, dt, all, a, b, hasFsOverride, scaleFs, lhMul, g, text, fit, lines, box: box4, line, poly: poly3, clip, grad: grad4, dot: dot4 } = setup(input, "#fff8df", "#ffe272");
@@ -810,7 +877,7 @@ function resolveRoleFont(fontKey, style, params) {
   const roleMap = {
     r: { family: "Rowdies", weight: isBoldOff ? 400 : 700 },
     m: { family: "Rowdies", weight: isBoldOff ? 400 : 700 },
-    l: { family: "Montserrat", weight: isBoldOff ? 400 : 700 },
+    l: { family: "Baloo 2", weight: isBoldOff ? 500 : 800 },
     a: { family: "Rowdies", weight: isBoldOff ? 400 : 700 },
     b: { family: "Montserrat", weight: isBoldOff ? 400 : 700 },
     c: { family: "Montserrat", weight: isBoldOff ? 400 : 700 },
@@ -900,7 +967,7 @@ function art(t, f, size, maxw, styleName, opts = {}) {
   const finalFs = calibrateFontSize(size, params);
   const fontCss = buildSystemFontCss(style, finalFs, f, params);
   const revLen = style?.highlightColor && state?.revealedText ? String(state.revealedText).normalize("NFC").trim().length : style?.highlightColor && state?.word?.text ? text.length : 0;
-  const k = ["vf2", text, fontCss, finalFs, effMaxW.toFixed(0), lhMul.toFixed(2), ls, styleName, colors.join(","), outer, strokeW, style?.highlightColor ?? "", revLen, params?.bold ?? ""].join("|");
+  const k = ["vf2", text, fontCss, finalFs, effMaxW.toFixed(0), lhMul.toFixed(2), ls, styleName, colors.join(","), strokeOn ? 1 : 0, outer, strokeW, style?.highlightColor ?? "", revLen, params?.bold ?? ""].join("|");
   if (artCache.has(k)) return artCache.get(k);
   const probe = makeCanvas(10, 10, hostCtx).getContext("2d");
   probe.font = fontCss;
@@ -939,13 +1006,16 @@ function art(t, f, size, maxw, styleName, opts = {}) {
       drawSystemTextRun(vc, "strokeText", ln, sx, 0, ls);
       vc.restore();
     };
-    traceSys(deep, finalFs * (styleName === "fire" ? 0.24 : 0.2), Math.max(2, depth * finalFs * 1.1 + 2));
-    traceSys(outer, finalFs * (styleName === "fire" ? 0.21 : 0.175), 0);
-    if (styleName === "gold" || styleName === "brass") {
-      traceSys("#783214", finalFs * 0.115, 1.5);
-      traceSys(inner, finalFs * 0.068, 0);
-    } else {
-      traceSys(inner, finalFs * (styleName === "fire" ? 0.08 : 0.052), 0);
+    if (strokeOn) {
+      const swScale = params?.sw !== void 0 ? Math.max(0.25, Number(strokeW) / 5) : 1;
+      traceSys(deep, finalFs * (styleName === "fire" ? 0.24 : 0.2) * swScale, Math.max(2, depth * finalFs * 1.1 + 2));
+      traceSys(outer, finalFs * (styleName === "fire" ? 0.21 : 0.175) * swScale, 0);
+      if (styleName === "gold" || styleName === "brass") {
+        traceSys("#783214", finalFs * 0.115 * swScale, 1.5);
+        traceSys(inner, finalFs * 0.068 * swScale, 0);
+      } else {
+        traceSys(inner, finalFs * (styleName === "fire" ? 0.08 : 0.052) * swScale, 0);
+      }
     }
     vc.fillStyle = grad(vc, -singleH * 0.45, singleH * 0.45, ...colors);
     drawSystemTextRun(vc, "fillText", ln, sx, 0, ls);
@@ -1192,7 +1262,8 @@ var meta11 = Object.freeze({
   id: "viet-v05",
   srtMode: "exact",
   designSize: Object.freeze({ width: 1080, height: 1920 }),
-  params: VTP_FLASH_PARAMS
+  params: VTP_FLASH_PARAMS,
+  defaults: Object.freeze({ font: "Baloo 2", strokeOn: true, sc: "#261248", sw: 5 })
 });
 function draw11(env) {
   const eff = beginFlashEffect(env, { weight: 800, sw: 0, strokeOn: false }, { w: 660, h: 420 });

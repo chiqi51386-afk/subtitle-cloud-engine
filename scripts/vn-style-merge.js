@@ -180,7 +180,10 @@ export function getParamCapabilities(item, opts = {}) {
       reasons.fade = '仅滚动字幕覆层支持上下羽化';
       reasons.anim = 'VTP 扩展动效由脚本自身控制';
     }
-    return finalizeCaps('vtp-extension');
+    return {
+      ...finalizeCaps('vtp-extension'),
+      defaults: meta?.defaults || null,
+    };
   }
 
   if (family === FAMILY_IDS.MARIA19) {

@@ -11,7 +11,7 @@ import {
   onAnyFontLoaded,
   mergeStyleWithOverrides,
   drawVnSubtitleFrame,
-} from './vn-subtitle-renderer.js?v=8.2.20';
+} from './vn-subtitle-renderer.js?v=8.2.21';
 import {
   OVERLAY_ANIM_OPTIONS,
   OVERLAY_SCROLL_ANIM_OPTIONS,
@@ -21,7 +21,7 @@ import {
   mergeOverlayWithOverrides,
   drawVnOverlayFrame,
   ensureOverlayFontsLoaded,
-} from './vn-overlay-renderer.js?v=8.2.20';
+} from './vn-overlay-renderer.js?v=8.2.21';
 import {
   FAMILY_IDS,
   detectFamilyId,
@@ -31,7 +31,7 @@ import {
   normalizeOverrides,
   computeOverlayCycleDur,
   prepareOverlayLayersForRender,
-} from './vn-style-merge.js?v=8.2.20';
+} from './vn-style-merge.js?v=8.2.21';
 
 export {
   FAMILY_IDS,
