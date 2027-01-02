@@ -964,7 +964,8 @@ function art(t, f, size, maxw, styleName, opts = {}) {
   const finalFs = calibrateFontSize(size, params);
   const fontCss = buildSystemFontCss(style, finalFs, f, params);
   const revLen = style?.highlightColor && state?.revealedText ? String(state.revealedText).normalize("NFC").trim().length : style?.highlightColor && state?.word?.text ? text.length : 0;
-  const k = ["vf2", text, fontCss, finalFs, effMaxW.toFixed(0), lhMul.toFixed(2), ls, styleName, colors.join(","), strokeOn ? 1 : 0, outer, strokeW, style?.highlightColor ?? "", revLen, params?.bold ?? ""].join("|");
+  const fontReady = typeof document !== "undefined" && document.fonts?.check ? document.fonts.check(fontCss) ? 1 : 0 : 1;
+  const k = ["vf2", fontReady, text, fontCss, finalFs, effMaxW.toFixed(0), lhMul.toFixed(2), ls, styleName, colors.join(","), strokeOn ? 1 : 0, outer, strokeW, style?.highlightColor ?? "", revLen, params?.bold ?? ""].join("|");
   if (artCache.has(k)) return artCache.get(k);
   const probe = makeCanvas(10, 10, hostCtx).getContext("2d");
   probe.font = fontCss;
@@ -1282,13 +1283,14 @@ function draw11(env) {
   const gap = 22 * lhMul;
   const positions = new Array(entries.length);
   if (entries.length > 0) {
+    const totalH = entries.reduce((acc, e) => acc + e.o.h, 0) + Math.max(0, entries.length - 1) * gap;
     const lastIdx = entries.length - 1;
     const lastStep = entries[lastIdx].o.h + gap;
-    positions[lastIdx] = (j === 0 ? 0 : (1 - p) * lastStep) + 60 * lhMul;
-    for (let idx = lastIdx - 1; idx >= 0; idx--) {
-      const cur = entries[idx];
-      const below = entries[idx + 1];
-      positions[idx] = positions[idx + 1] - (below.o.h / 2 + cur.o.h / 2 + gap);
+    const slideOff = j === 0 ? 0 : (1 - p) * lastStep;
+    let curY = -totalH / 2 + slideOff;
+    for (let idx = 0; idx < entries.length; idx++) {
+      positions[idx] = curY + entries[idx].o.h / 2;
+      curY += entries[idx].o.h + gap;
     }
   }
   for (let idx = 0; idx < entries.length; idx++) {

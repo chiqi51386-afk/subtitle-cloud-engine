@@ -1,7 +1,7 @@
-import effects from './vtp-extensions.mjs?v=8.2.22';
-import { resolveTimelineAt } from './vtp-runtime.mjs?v=8.2.22';
-import { projectCues } from './vtp-project.mjs?v=8.2.22';
-import { collectOverlayFonts } from './vn-overlay-renderer.js?v=8.2.22';
+import effects, { effectMetas } from './vtp-extensions.mjs?v=8.2.23';
+import { resolveTimelineAt } from './vtp-runtime.mjs?v=8.2.23';
+import { projectCues } from './vtp-project.mjs?v=8.2.23';
+import { collectOverlayFonts } from './vn-overlay-renderer.js?v=8.2.23';
 /**
  * BrowserRenderHost (IRenderHost implementation for Web Gallery, Inspector & Culling Workbench)
  * Unifies font preloading, clearRect pre-draw guard, viewport-gated ~16fps animation,
@@ -17,7 +17,7 @@ import {
   invalidatePreviewCaches,
   releaseCanvasRendererSlot,
   resolveMaria19Config,
-} from './vk-kernel-bridge.js?v=8.2.22';
+} from './vk-kernel-bridge.js?v=8.2.23';
 
 import {
   prepareProjectPlan,
@@ -26,7 +26,7 @@ import {
   drawVtpEffect,
   createDemoFixture,
   FAMILY_IDS,
-} from './vtp-runtime.mjs?v=8.2.22';
+} from './vtp-runtime.mjs?v=8.2.23';
 
 export class BrowserRenderHost {
   constructor({ locale = 'vi', fontsMap = {}, maria19Imgs = new Map() } = {}) {
@@ -58,7 +58,8 @@ export class BrowserRenderHost {
       }
       return;
     }
-    const ff = overrides?.font || item.style?.raw_style_params?.font_family || item.font_family || 'Montserrat';
+    const vtpMetaFont = item.style?.vtpEffect ? effectMetas?.[item.style.vtpEffect]?.defaults?.font : '';
+    const ff = overrides?.font || vtpMetaFont || item.style?.raw_style_params?.font_family || item.font_family || 'Montserrat';
     if (ff && !this.requestedFonts.has(ff)) {
       this.requestedFonts.add(ff);
       ensureFontLoaded(ff, this.fontsMap);
