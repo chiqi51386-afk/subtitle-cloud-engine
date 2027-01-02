@@ -15,7 +15,7 @@ function setup({ ctx: c, width: w, height: h, params: p = {}, time: t, state, cu
   const rawFs = Number(p.fs ?? p.font_size ?? p.fontSize);
   const hasExplicitFs = Number.isFinite(rawFs) && rawFs > 0;
   const hasFsOverride = true;
-  const fsFactor = hasExplicitFs ? 1.32 * min(240, max(16, Math.round(rawFs))) / 120 : 1.32;
+  const fsFactor = hasExplicitFs ? 1.06 * min(240, max(16, Math.round(rawFs))) / 100 : 1.06;
   const scaleFs = (sz) => max(16, Math.round(sz * fsFactor));
   const wrapMaxW = style ? style.maxWidth : Math.round(w * 0.86);
   const lhMul = style ? style.lineHeight / max(1, style.fontSize) / (km ? 1.54 : 1.28) : 1;
@@ -789,9 +789,9 @@ function burst(ctx, u, N, r, seed = 1, colors = ["#ffd51c", "#fff8bc", "#f8403e"
 }
 function calibrateFontSize(size, params = null) {
   const s = Number(size) || 80;
-  const base = s >= 90 ? Math.round(78 + Math.min(8, (s - 90) * 0.11)) : s >= 60 ? Math.round(62 + (s - 60) / 29 * 10) : Math.round(Math.max(46, Math.min(56, s * 0.94)));
+  const base = s >= 90 ? Math.round(64 + Math.min(6, (s - 90) * 0.09)) : s >= 60 ? Math.round(52 + (s - 60) / 29 * 8) : Math.round(Math.max(40, Math.min(48, s * 0.84)));
   if (params && Number.isFinite(Number(params.fs)) && Number(params.fs) > 0) {
-    const fsFactor = Number(params.fs) * (720 / 1080) / 80;
+    const fsFactor = Number(params.fs) * (720 / 1080) / 66;
     return Math.max(14, Math.round(base * fsFactor));
   }
   return base;
@@ -1654,9 +1654,9 @@ function metal(ctx, x, y, r, shade = 0) {
 }
 function calibrateFontSize2(size, params = null) {
   const s = Number(size) || 80;
-  const base = s >= 90 ? Math.round(78 + Math.min(8, (s - 90) * 0.11)) : s >= 60 ? Math.round(62 + (s - 60) / 29 * 10) : Math.round(Math.max(46, Math.min(56, s * 0.94)));
+  const base = s >= 90 ? Math.round(64 + Math.min(6, (s - 90) * 0.09)) : s >= 60 ? Math.round(52 + (s - 60) / 29 * 8) : Math.round(Math.max(40, Math.min(48, s * 0.84)));
   if (params && Number.isFinite(Number(params.fs)) && Number(params.fs) > 0) {
-    const fsFactor = Number(params.fs) * (720 / 1080) / 80;
+    const fsFactor = Number(params.fs) * (720 / 1080) / 66;
     return Math.max(14, Math.round(base * fsFactor));
   }
   return base;
@@ -3082,7 +3082,7 @@ function resolveRippleStyle(kit, params = {}, defaults = {}, { width = 1080, loc
   const hasCustomStroke = Boolean(normalizeHex(p.sc)) || p.sw !== void 0 || p.stroke_on !== void 0 || p.stroke !== void 0;
   const designScale = width / 720;
   const designMaxW = base.maxWidth / designScale;
-  const fsFactor = Number.isFinite(Number(p.fs)) ? Number(p.fs) * (720 / 1080) / 80 : 1;
+  const fsFactor = Number.isFinite(Number(p.fs)) ? Number(p.fs) * (720 / 1080) / 66 : 1;
   const lhMul = base.lineHeight / Math.max(1, base.fontSize * (base.isKm ? 1.54 : 1.28));
   return {
     ...base,
@@ -3105,11 +3105,11 @@ function resolveRoleFont3(style, role) {
   return { fontFamily: style.fontFamily, fontWeight: style.fontWeight };
 }
 function calibrateSize(baseSize) {
-  if (baseSize >= 120) return 84;
-  if (baseSize >= 90) return 78;
-  if (baseSize >= 60) return 62;
-  if (baseSize >= 40) return 52;
-  return max2(14, Math.round(baseSize * 1.25));
+  if (baseSize >= 120) return 70;
+  if (baseSize >= 90) return 64;
+  if (baseSize >= 60) return 52;
+  if (baseSize >= 40) return 44;
+  return max2(14, Math.round(baseSize * 1.05));
 }
 function buildDesignFont(style, pxSize, role = null) {
   const { fontFamily, fontWeight } = resolveRoleFont3(style, role);
